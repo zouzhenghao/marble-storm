@@ -48,7 +48,7 @@ export class AssistManager {
     this._tLandRemain = null; this._tLandAt = 0; // 挡板收敛用的剩余到达时间
     this._pvx = 0;            // 平滑挡板的当前速度
     this._ghostX = null;      // 幽灵挡板平滑位置
-    this._clock = 0; this._sig = ''; this._planAt = -99; this._dwell = 0; this._laserCd = 0;
+    this._clock = 0; this._sig = ''; this._planAt = -99; this._dwell = 0; this._laserCd = 0; this._planMs = 0;
     this._flowCur = null; this._flowT = 0; this._flowStage = -1;
     this._buf = ''; this._tapTimes = []; this._holdTimer = null; this._holdFired = false;
     this._domT = 0; this._renderDirty = true; this._prevState = '';
@@ -255,7 +255,7 @@ export class AssistManager {
     const ui = this.ui, rg = this.rogue;
     const cur = ui && ui.current;
     if (cur !== this._flowCur) { this._flowCur = cur; this._flowT = 0; this._flowStage = -1; }
-    const delay = { levelClear: 1300, endlessWave: 1100, rogueReward: 1000, rogueRoute: 700, rogueEvent: 800, rogueShop: 900, rogueCampfire: 750 }[cur];
+    const delay = { levelClear: 950, endlessWave: 800, fallWave: 800, rogueReward: 900, rogueRoute: 600, rogueEvent: 700, rogueShop: 800, rogueCampfire: 650 }[cur];
     if (!delay) return;
     let stage = 0;
     if (cur === 'rogueEvent') stage = (rg && rg.run && rg.run.event && rg.run.event.result) ? 1 : 0;
@@ -266,7 +266,7 @@ export class AssistManager {
     try {
       switch (cur) {
         case 'levelClear': this.game.nextLevel(); break;
-        case 'endlessWave': this.game.nextWave(); break;
+        case 'endlessWave': case 'fallWave': this.game.nextWave(); break;
         case 'rogueReward': this._autoReward(); break;
         case 'rogueRoute': this._autoRoute(); break;
         case 'rogueEvent': if (stage === 1) rg.eventContinue(); else this._autoEvent(); break;
@@ -395,12 +395,13 @@ export class AssistManager {
     const plan = this.plan;
     if (!plan) return '推演中…';
     const pick = this._pickText();
+    const perf = this._planMs > 0 ? ` · 推演${Math.round(this._planMs)}ms` : '';
     if (plan.kind === 'launch') {
       const s = plan.summary;
       let t = `发射位 x=${Math.round(plan.paddleX)} · 预估击碎 ${s.now.kills} 块 · +${s.now.score} 分`;
       if (s.planned > 0) t += ` · 再推 ${s.planned} 杆共 +${s.total.score}`;
       if (s.total.cleared) t = '✦ 可清场 · ' + t;
-      return t + pick;
+      return t + pick + perf;
     }
     if (plan.flightOnly) return '弹道推演中 · 本击即将清场/超时';
     if (!plan.summary || plan.paddleX == null) return '飞行中 · 推演轨迹已更新';
@@ -410,7 +411,7 @@ export class AssistManager {
     if (flying > 1) t += ` · ${flying} 球`;
     if (s.planned > 1) t += ` · 推演 ${s.planned} 杆共 +${s.total.score}`;
     if (s.now.cleared) t = '✦ 可清场 · ' + t;
-    return t + pick;
+    return t + pick + perf;
   }
 
   _syncDom(dt) {
@@ -462,9 +463,9 @@ export class AssistManager {
       p.x = tx; this._pvx = 0;
     } else {
       const tl = clamp(timeLeft, 0.06, 0.9);
-      const rate = 5.2 / tl;                       // 约在 tl 内收敛到 0.5% 残差
-      const desiredV = clamp(dist * rate, -3500, 3500);
-      const accel = 14000;                         // 加速度上限：起步 / 换向更顺滑
+      const rate = 6.0 / tl;                       // 约在 tl 内收敛到 0.5% 残差；比上一版更快到位
+      const desiredV = clamp(dist * rate, -4200, 4200);
+      const accel = 19000;                         // 加速度上限：快，但仍有加减速过程，不瞬移
       this._pvx += clamp(desiredV - this._pvx, -accel * dt, accel * dt);
       let nx = p.x + this._pvx * dt;
       // 只在本帧真的越过目标时贴到目标（此时越界量很小）；p.x - tx 与 nx - tx 异号即越过
@@ -513,12 +514,15 @@ export class AssistManager {
 
     /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
     if (stuck.length && !flying.length) {
-      const rev = g.bricksLeft * 1000 + (g.boss ? Math.max(0, g.boss.hp) : 0);
-      const sig = `L|${g.mode}|${g.levelIndex}|${this.strategy}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
-      if (!this.launchPlan || this._sig !== sig || this.launchPlan.rev !== rev || (this._clock - (this.launchPlan.at || 0) > 0.6)) {
+      const fallRows = g.fall ? g.fall.spawned : 0;
+      const rev = g.bricksLeft * 1000 + fallRows * 10000 + (g.boss ? Math.max(0, g.boss.hp) : 0);
+      const sig = `L|${g.mode}|${g.levelIndex}|${g.wave}|${fallRows}|${this.strategy}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
+      if (!this.launchPlan || this._sig !== sig || this.launchPlan.rev !== rev || (this._clock - (this.launchPlan.at || 0) > 0.45)) {
+        const t0 = performance.now();
         const state = readState(g);
         const lp = planLaunch(state, stuck.map(b => ({ type: b.type, r: b.r })), g.launchAngle,
           { strategy: this.strategy, depth: this.depth, record: this.showTrail });
+        this._planMs = performance.now() - t0;
         lp.at = this._clock; lp.rev = rev;
         this.launchPlan = lp; this._sig = sig;
         this._debug.push({ t: this._clock, kind: 'launch', value: Math.round(lp.value), kills: lp.summary.now.kills, planned: lp.summary.planned });
@@ -532,8 +536,8 @@ export class AssistManager {
       this.targetX = want ? (pick ? pick.x : this.launchPlan.paddleX) : null;
       if (pick) { this._tLandRemain = pick.t; this._tLandAt = this._clock; }
       if (this.mode === 'auto' && this.autoLaunch && this.targetX != null && !pick) {
-        if (Math.abs(g.paddle.x - this.targetX) < 1.0) this._dwell += dt; else this._dwell = 0;
-        if (this._dwell >= 0.16) { this._dwell = 0; this.launchPlan = null; g.action(); }
+        if (Math.abs(g.paddle.x - this.targetX) < 1.6) this._dwell += dt; else this._dwell = 0;
+        if (this._dwell >= 0.07) { this._dwell = 0; this.launchPlan = null; g.action(); }
       } else this._dwell = 0;
       return;
     }
@@ -544,12 +548,12 @@ export class AssistManager {
       const state = readState(g);
       const infos = [];
       for (const b of flying) {
-        const res = simShot(state, ballStart(b), { record: false, maxTime: 20 });
+        const res = simShot(state, ballStart(b), { record: false, maxTime: 20, step: 1 / 150 });
         infos.push({ ball: b, res });
       }
       const landers = infos.filter(f => f.res.end === 'landing');
       landers.sort((a, b) => a.res.landing.t - b.res.landing.t);
-      const baseSig = `F|${g.mode}|${g.levelIndex}|${this.strategy}|${this.depth}`;
+      const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : 0}|${this.strategy}|${this.depth}`;
 
       if (!landers.length) {
         // 这一杆内会清场或超时：不需要挡板接球，只显示飞行轨迹
@@ -582,11 +586,12 @@ export class AssistManager {
       const cur = this.plan;
       const near = primary.res.landing.t < 0.40;
       const sameTarget = cur && cur.kind === 'flight' && !cur.flightOnly && cur.primaryId === primary.ball.id && cur.sigBase === baseSig;
-      const interval = this.depth > 1 ? 0.30 : 0.18;
+      const interval = this.depth > 1 ? 0.20 : 0.12;
       const due = near ? 0.04 : interval;
       const need = !sameTarget || (this._clock - this._planAt >= due);
 
       if (need) {
+        const t0 = performance.now();
         const opts = { strategy: this.strategy, depth: this.depth, record: true };
         let local = false;
         if (near && sameTarget && cur.paddleX != null) {
@@ -595,17 +600,18 @@ export class AssistManager {
           local = true;
         }
         const fp = planFlight(state, ballStart(primary.ball), opts);
+        this._planMs = performance.now() - t0;
         fp.primaryId = primary.ball.id; fp.sigBase = baseSig; fp.local = local; fp.tLanding = primary.res.landing.t;
         fp.others = [];
         for (const f of infos) {
           if (f.ball.id === primary.ball.id) continue;
-          const rr = simShot(state, ballStart(f.ball), { record: true, maxTime: 20 });
+          const rr = simShot(state, ballStart(f.ball), { record: true, maxTime: 20, step: 1 / 150 });
           fp.others.push({ id: f.ball.id, path: rr.path, end: rr.end, landing: rr.landing, marks: rr.marks });
         }
         // 非近身修正时：若上一方案明显更优且落点接近，保持原方案避免挡板来回抖动
         const keepOld = !local && cur && cur.kind === 'flight' && !cur.flightOnly
           && cur.sigBase === baseSig && cur.primaryId === primary.ball.id
-          && cur.planValue && fp.value < cur.planValue * 0.975
+          && cur.planValue && fp.value < cur.planValue * 0.99
           && cur.flight && cur.flight.landing && fp.flight && fp.flight.landing
           && Math.abs(cur.flight.landing.t - fp.flight.landing.t) < 0.2
           && cur.paddleX != null && fp.paddleX != null && Math.abs(cur.paddleX - fp.paddleX) < 70;

@@ -97,6 +97,8 @@ export const ACHIEVEMENTS = [
   { id: 'clear8',      name: '星渊前夜', desc: '通过第 8 关', icon: '🌠' },
   { id: 'endless10',   name: '无尽行者', desc: '在无尽挑战中抵达第 10 波', icon: '♾' },
   { id: 'endless20',   name: '永动核心', desc: '在无尽挑战中抵达第 20 波', icon: '🌀' },
+  { id: 'fallClear',   name: '守住底线', desc: '通过陨落防线的第 1 波', icon: '🛡' },
+  { id: 'fall10',      name: '钢铁防线', desc: '在陨落防线中抵达第 10 波', icon: '☄' },
 ];
 
 /**
@@ -229,6 +231,33 @@ export const ENDLESS = {
     { minWave: 5,  rows: ['TTTTTTTT', '.HHHHHH.', 'NP.NN.PN', '..B..B..'] },
     { minWave: 7,  rows: ['HT.T.T.H', '.NNNNNN.', 'P.S..S.P', '..TTTT..', '...GG...'] },
     { minWave: 10, rows: ['HHHHHHHH', 'T.TTTT.T', '.N.PP.N.', 'B.S..S.B', '..TTTT..', '...GG...'] },
+  ],
+};
+
+/* =========================================================================
+ * 陨落防线（Falling 模式）数据表：砖块持续下压 + 定时随机生成新行
+ * ========================================================================= */
+export const FALL = {
+  START_LIVES: 3,
+  MAX_LIVES: 9,
+  LIMIT_Y: 662,          // 砖块底边触及此线即失败（挡板在 748，留约 86px 反应区）
+  WARN_Y: 330,           // 战术核心的威胁优先线
+  SPEED_BASE: 15,        // 第一波下压速度 px/s
+  SPEED_STEP: 2.2,
+  SPEED_MAX: 46,
+  SPAWN_BASE: 6.4,       // 新行生成间隔（秒）
+  SPAWN_STEP: 0.3,
+  SPAWN_MIN: 3.2,
+  ROWS_BASE: 5,          // 每波生成的行数（随波次 +1）
+  START_ROWS: 2,
+  WAVE_BONUS: w => 300 + w * 100,
+  STAR_EVERY: 3,
+  ROW_TEMPLATES: [
+    { minWave: 1, rows: ['NNNNNNNN', '.NNNNNN.', 'N.NN.NN.'] },
+    { minWave: 2, rows: ['TTNNNNTT', '.PNNNNP.', 'NNTTNN..'] },
+    { minWave: 4, rows: ['HNNTTNNH', '..P..P..', 'NNB..BNN'] },
+    { minWave: 6, rows: ['HHTTTTHH', '.NNPPNN.', 'BNN..NNB', '..G..G..'] },
+    { minWave: 9, rows: ['HHHTTTHH', 'NNNPPNNN', 'B.S..S.B', 'NNTTTTNN'] },
   ],
 };
 

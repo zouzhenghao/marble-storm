@@ -28,6 +28,10 @@ const DEFAULT = {
   // ── 无尽挑战（Endless）──
   endlessBest: { bestWave: 0, bestScore: 0, runs: 0 },
   endlessLeaderboard: [],    // [{name, score, wave, date}]
+
+  // ── 陨落防线（Falling）──
+  fallBest: { bestWave: 0, bestScore: 0, runs: 0 },
+  fallLeaderboard: [],       // [{name, score, wave, date}]
 };
 
 function deepMerge(base, patch) {
@@ -48,9 +52,11 @@ const fresh = () => ({
   relicsSeen: {},
   rogueBest: { ...DEFAULT.rogueBest },
   endlessBest: { ...DEFAULT.endlessBest },
+  fallBest: { ...DEFAULT.fallBest },
   leaderboard: [],
   rogueLeaderboard: [],
   endlessLeaderboard: [],
+  fallLeaderboard: [],
 });
 
 export class SaveManager {
@@ -67,10 +73,12 @@ export class SaveManager {
       merged.meta = deepMerge(DEFAULT.meta, parsed.meta || {});
       merged.rogueBest = deepMerge(DEFAULT.rogueBest, parsed.rogueBest || {});
       merged.endlessBest = deepMerge(DEFAULT.endlessBest, parsed.endlessBest || {});
+      merged.fallBest = deepMerge(DEFAULT.fallBest, parsed.fallBest || {});
       merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
       if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
       if (!Array.isArray(merged.rogueLeaderboard)) merged.rogueLeaderboard = [];
       if (!Array.isArray(merged.endlessLeaderboard)) merged.endlessLeaderboard = [];
+      if (!Array.isArray(merged.fallLeaderboard)) merged.fallLeaderboard = [];
       return merged;
     } catch (e) {
       console.warn('存档读取失败，使用默认存档', e);
@@ -178,5 +186,18 @@ export class SaveManager {
     this.data.endlessLeaderboard = this.data.endlessLeaderboard.slice(0, 10);
     this.save();
     return this.data.endlessLeaderboard.findIndex(e => e === entry);
+  }
+
+  /** 记录一次陨落防线失败：更新最佳波次/得分并写入独立榜单 */
+  addFallResult(entry) {
+    const best = this.data.fallBest || (this.data.fallBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, entry.wave || 0);
+    best.bestScore = Math.max(best.bestScore || 0, entry.score || 0);
+    if (!Array.isArray(this.data.fallLeaderboard)) this.data.fallLeaderboard = [];
+    this.data.fallLeaderboard.push(entry);
+    this.data.fallLeaderboard.sort((a, b) => (b.score - a.score) || ((b.wave || 0) - (a.wave || 0)));
+    this.data.fallLeaderboard = this.data.fallLeaderboard.slice(0, 10);
+    this.save();
+    return this.data.fallLeaderboard.findIndex(e => e === entry);
   }
 }

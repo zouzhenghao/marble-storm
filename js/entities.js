@@ -1,5 +1,5 @@
 /** entities.js — 弹珠、挡板、砖块（含首领核心）、道具、激光 + 关卡构建器（经典 & 远征） */
-import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS, ENDLESS, BOSSES } from './config.js';
+import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS, ENDLESS, BOSSES, FALL } from './config.js';
 import { rand, randInt, clamp, TAU, weightedPick } from './utils.js';
 
 let UID = 1;
@@ -420,6 +420,36 @@ export class RogueBuilder extends LevelBuilder {
     }
     return a;
   }
+  _retype(br, type) {
+    br.type = type;
+    br.def = BRICK_TYPES[type];
+    br.hp = br.maxHp = br.def.hp;
+  }
+}
+
+/** 陨落防线构建器：按波次随机抽取一行砖块，持续生成并整体下压 */
+export class FallBuilder extends LevelBuilder {
+  constructor({ wave = 1 } = {}) {
+    super();
+    this.wave = Math.max(1, wave);
+  }
+
+  /** 在指定 y 生成一行，返回新砖块；后续下压由 Game 统一处理 */
+  buildRow(top) {
+    const pool = FALL.ROW_TEMPLATES.filter(p => p.minWave <= this.wave);
+    const pat = pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))];
+    const row = pat.rows[Math.floor(Math.random() * pat.rows.length)];
+    const before = this.bricks.length;
+    this.pattern([row], top);
+    const added = this.bricks.slice(before);
+    const up = Math.min(0.38, 0.02 + this.wave * 0.03);
+    for (const br of added) {
+      if (br.type === 'normal' && Math.random() < up) this._retype(br, 'tough');
+      else if (br.type === 'tough' && Math.random() < up * 0.4) this._retype(br, 'hard');
+    }
+    return added;
+  }
+
   _retype(br, type) {
     br.type = type;
     br.def = BRICK_TYPES[type];

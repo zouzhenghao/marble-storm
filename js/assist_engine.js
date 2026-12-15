@@ -15,21 +15,22 @@
  * 简化说明：随机触发的遗物（星爆王冠 / 爆裂核心计数）与道具掉落不纳入推演；
  * 每次决策都会基于最新战场状态重算，偏差会在下一次重算中被纠正。
  */
-import { PHYSICS, SCORE, ROGUE } from './config.js';
+import { PHYSICS, SCORE, ROGUE, FALL } from './config.js';
 import { collideBrick, resolveWalls, normalizeSpeed } from './physics.js';
 
-const STEP = PHYSICS.SUBSTEP;
 const R = PHYSICS.BALL_RADIUS;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DISC = 0.72; // 前瞻折扣：越远的收益权重越低
 
 /** 各策略的评估权重 */
 export const STRATEGIES = {
-  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500 },
-  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000 },
-  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000 },
-  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200 },
+  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500, threat: 240 },
+  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000, threat: 340 },
+  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000, threat: 170 },
+  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200, threat: 210 },
 };
+/** 候选粗筛步长：比最终方案（1/240）粗 1.6 倍，碰撞检测仍有 4px 以上余量 */
+const ROUGH_STEP = 1 / 150;
 
 const KILL_W = { normal: 1, tough: 1.15, hard: 1.3, power: 1.75, bomb: 1.7, gold: 2.0 };
 
@@ -83,6 +84,13 @@ export function readState(game) {
       vy: p.vy ?? 70, age: p.age ?? 0, bob: p.bob ?? 0, id: p.id,
     })),
     bossAi,
+    fall: game.mode === 'fall' && game.fall ? {
+      speed: game.fall.speed,
+      warnY: FALL.WARN_Y,
+      limitY: FALL.LIMIT_Y,
+      spawned: game.fall.spawned,
+      totalRows: game.fall.totalRows,
+    } : null,
   };
 }
 
@@ -144,6 +152,7 @@ export function simShot(state, start, opts = {}) {
   const bricks = opts.bricks ? opts.bricks.map(b => ({ ...b })) : state.bricks.map(b => ({ ...b }));
   const record = !!opts.record;
   const maxTime = opts.maxTime || 20;
+  const step = opts.step || PHYSICS.SUBSTEP; // 粗筛候选可用更大的步长，最终方案仍按 1/240 精算
   const ball = {
     x: start.x, y: start.y, vx: start.vx, vy: start.vy, r: start.r || R,
     type: start.type || 'normal', combo: start.combo || 0, age: 0, exploded: false,
@@ -156,6 +165,7 @@ export function simShot(state, start, opts = {}) {
     bricks, end: 'timeout', landing: null, time: 0,
     kills: 0, killW: 0, hits: 0, score: 0, gold: 0,
     bossDmg: 0, bossKilled: false, cleared: false, explosions: 0,
+    threatW: 0, threatKills: 0, failed: false,
     comboMax: ball.combo,
     path: record ? [{ x: ball.x, y: ball.y }] : null,
     marks: record ? [] : null,
@@ -197,6 +207,11 @@ export function simShot(state, start, opts = {}) {
     res.score += brickScoreOf(br.score, b, state);
     res.gold += goldOf(br, state);
     if (viaExplosion && state.rogue && state.relic.supernova) res.gold += 8;
+    if (state.fall) {
+      const urgency = clamp((br.y - state.fall.warnY) / Math.max(1, state.fall.limitY - state.fall.warnY), 0, 1);
+      res.threatW += 1 + urgency * 4;
+      if (urgency > 0.5) res.threatKills++;
+    }
     mark(br.x, br.y, viaExplosion ? 'boomKill' : 'kill');
   };
 
@@ -261,16 +276,20 @@ export function simShot(state, start, opts = {}) {
   let t = 0;
   let stepN = 0;
   while (t < maxTime) {
-    t += STEP;
-    ball.age += STEP;
-    flightAge += STEP;
+    t += step;
+    ball.age += step;
+    flightAge += step;
+    // 陨落防线：砖块在这段飞行里也会继续下压，推演必须与真实同步
+    if (state.fall) {
+      for (const br of bricks) if (br.alive) br.y += state.fall.speed * step;
+    }
     if (bossRef && bossRef.alive) {
       const a = state.bossAi;
       bossRef.x = 240 + Math.sin((a.t0 + t) * a.sp) * a.amp;
       bossRef.y = a.baseY + Math.sin((a.t0 + t) * a.sp * 0.7) * 7;
     }
-    ball.x += ball.vx * STEP;
-    ball.y += ball.vy * STEP;
+    ball.x += ball.vx * step;
+    ball.y += ball.vy * step;
     resolveWalls(ball);
 
     const preVx = ball.vx, preVy = ball.vy;
@@ -290,6 +309,7 @@ export function simShot(state, start, opts = {}) {
       }
     }
     if (res.cleared) break;
+    if (state.fall && bricks.some(b => b.alive && b.y + b.h / 2 >= state.fall.limitY)) { res.failed = true; break; }
 
     if (ball.vy > 0 && ball.y + ball.r >= paddleTop) {
       res.landing = { x: ball.x, y: paddleTop - ball.r - 0.5, vx: ball.vx, vy: ball.vy, t };
@@ -297,8 +317,8 @@ export function simShot(state, start, opts = {}) {
       break;
     }
 
-    if (state.affixWind) ball.vx += Math.sin((state.windT + t) * 0.9) * 130 * STEP;
-    if (flightAge > PHYSICS.STALL_TIME) ball.vy += PHYSICS.STALL_PUSH * STEP;
+    if (state.affixWind) ball.vx += Math.sin((state.windT + t) * 0.9) * 130 * step;
+    if (flightAge > PHYSICS.STALL_TIME) ball.vy += PHYSICS.STALL_PUSH * step;
     normalizeSpeed(ball, speed);
 
     if (record) { stepN++; if (stepN % 3 === 0 && res.path.length < 1500) res.path.push({ x: ball.x, y: ball.y }); }
@@ -315,8 +335,10 @@ export function simShot(state, start, opts = {}) {
 function shotValue(res, strat) {
   let v = res.score * strat.score + res.killW * strat.kill + res.gold * strat.gold
     + res.bossDmg * strat.boss + res.comboMax * strat.combo;
+  if (res.threatW) v += res.threatW * (strat.threat || 200); // 陨落防线：越接近失败线的砖越优先
   if (res.bossKilled) v += strat.bossKill;
   if (res.cleared) v += strat.clear;
+  if (res.failed) v -= 1e6;                                  // 这一杆期间失守：直接淘汰
   return v;
 }
 
@@ -332,11 +354,12 @@ function powerupBonus(state, paddleX, strat) {
 }
 
 function combine(list) {
-  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0 };
+  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatKills: 0, failed: false };
   for (const r of list) {
     if (!r) continue;
     o.kills += r.kills; o.score += r.score; o.gold += r.gold;
     o.bossDmg += r.bossDmg; o.hits += r.hits;
+    o.threatKills += r.threatKills || 0; o.failed = o.failed || !!r.failed;
     o.bossKilled = o.bossKilled || r.bossKilled;
     o.cleared = o.cleared || r.cleared;
     if (r.comboMax > o.comboMax) o.comboMax = r.comboMax;
@@ -391,7 +414,7 @@ function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) 
       vx: Math.sin(ang) * speed, vy: -Math.cos(ang) * speed,
       r: opts.r || R, type: opts.ballType || 'normal', combo: 0,
     };
-    const res = simShot(state, start, { bricks, record: false });
+    const res = simShot(state, start, { bricks, record: false, step: ROUGH_STEP });
     let val = shotValue(res, strat) + powerupBonus(state, px, strat);
     if (res.end === 'landing') val -= Math.abs(res.landing.x - 240) * 0.02;
     cands.push({ paddleX: px, offset: act, res, val, start, bricksIn: bricks });
@@ -412,7 +435,7 @@ function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) 
   }
   // 只为最终选中的方案录一次完整轨迹（避免给全部候选分配路径数组）
   if (best && isTop && record) {
-    best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true });
+    best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true, step: opts.step || PHYSICS.SUBSTEP });
   }
   return best;
 }
@@ -488,7 +511,7 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
         vx: Math.sin(angle) * state.speed, vy: -Math.cos(angle) * state.speed,
         r, type: b.type || 'normal', combo: 0,
       };
-      const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20 });
+      const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20, step: doRecord ? PHYSICS.SUBSTEP : ROUGH_STEP });
       bricks = res.bricks;
       value += shotValue(res, strat);
       flights.push(res);

@@ -1,11 +1,11 @@
 /** game.js — 打砖块核心编排：状态机、挡板接球、砖块击破、遗物/词缀/首领、计分、渲染 */
 import {
   VIEW, PHYSICS, FEEL, LEVELS, POWERUPS, BRICK_TYPES, SCORE, ACHIEVEMENTS,
-  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS,
+  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS, FALL,
 } from './config.js';
 import { clamp, rand, pick, randInt, TAU } from './utils.js';
 import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
-import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder, EndlessBuilder } from './entities.js';
+import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder, EndlessBuilder, FallBuilder } from './entities.js';
 import { Effects } from './particles.js';
 
 export class Game {
@@ -15,8 +15,9 @@ export class Game {
     this.fx = new Effects();
 
     this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|summary|...
-    this.mode = 'classic'; // classic | rogue | endless
-    this.wave = 0;         // 无尽挑战当前波次
+    this.mode = 'classic'; // classic | rogue | endless | fall
+    this.wave = 0;         // 无尽挑战/陨落防线当前波次
+    this.fall = null;      // 陨落防线运行态：下压速度、生成计时、已生成行数
     this.assist = null;    // 隐藏战术辅助（由 main.js 注入；未解锁时为 null 行为）
     this.relic = null;     // 远征战斗中的遗物效果表
     this.affixes = [];     // 当前战斗词缀
@@ -194,8 +195,122 @@ export class Game {
   }
 
   nextWave() {
-    if (this.mode !== 'endless' || this.state !== 'levelClear') return;
-    this._nextEndlessWave();
+    if (this.state !== 'levelClear') return;
+    if (this.mode === 'endless') this._nextEndlessWave();
+    else if (this.mode === 'fall') this._nextFallWave();
+  }
+
+  /* ---------------- 陨落防线流程 ---------------- */
+
+  startFall() {
+    this.mode = 'fall';
+    this.relic = null;
+    this.wave = 0;
+    this.score = 0;
+    this.maxCombo = 0;
+    this.lives = Math.min(FALL.MAX_LIVES, FALL.START_LIVES + this.extraLives);
+    const best = this.save.data.fallBest || (this.save.data.fallBest = {});
+    best.runs = (best.runs || 0) + 1;
+    this.save.save();
+    this._nextFallWave();
+  }
+
+  _nextFallWave() {
+    this.mode = 'fall';
+    this.wave++;
+    this._resetBattleCounters();
+    this.level = { name: `陨落防线 · 第 ${this.wave} 波`, tip: null };
+    const speed = Math.min(FALL.SPEED_MAX, FALL.SPEED_BASE + (this.wave - 1) * FALL.SPEED_STEP);
+    const spawnEvery = Math.max(FALL.SPAWN_MIN, FALL.SPAWN_BASE - (this.wave - 1) * FALL.SPAWN_STEP);
+    const totalRows = FALL.ROWS_BASE + this.wave - 1;
+    this.fall = { speed, spawnEvery, spawned: 0, totalRows, timer: spawnEvery, builder: new FallBuilder({ wave: this.wave }) };
+    this.bricks = [];
+    for (let i = 0; i < Math.min(FALL.START_ROWS, totalRows); i++) this._fallSpawnRow(110 - i * 34);
+
+    this.livesPerLevel = Math.max(1, this.lives);
+    this.ballSpeed = PHYSICS.BALL_SPEED + Math.min(90, (this.wave - 1) * 6);
+    this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
+    this.brickTotal = 0; this.bricksLeft = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.nextBallType = 'normal';
+    this.time = 0; this.laserTimer = 0;
+
+    const px = this.paddle.x;
+    this.paddle = new Paddle();
+    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * this.paddleMul / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * this.paddleMul / 2 - 0.1);
+    this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
+    this.paddle.targetX = this.paddle.x;
+    this.balls = []; this.powerups = []; this.lasers = [];
+    this._spawnStuckBalls(1);
+    this.fx.clear();
+    this.state = 'playing';
+    this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    this.on.screen?.('playing');
+    this.on.toast?.(`☄ 陨落防线 · 第 ${this.wave} 波：每 ${spawnEvery.toFixed(1)} 秒生成新行，砖块触及红线即失败`, '#ff9f43', 3400);
+    this.emitHud();
+  }
+
+  _fallSpawnRow(top) {
+    const f = this.fall;
+    if (!f || f.spawned >= f.totalRows) return;
+    const alive = this.bricks.filter(b => b.alive);
+    const minY = alive.length ? Math.min(...alive.map(b => b.y)) : 140;
+    const y = Math.min(top, minY - 32);
+    const added = f.builder.buildRow(Math.max(50, y));
+    this.bricks.push(...added);
+    for (const br of added) if (br.type !== 'steel') this.brickTotal++;
+    this.bricksLeft = this.bricks.filter(b => b.alive && b.type !== 'steel').length;
+    f.spawned++;
+  }
+
+  _updateFall(dt) {
+    const f = this.fall;
+    if (!f || this.state !== 'playing') return;
+    let lowest = 0;
+    for (const br of this.bricks) {
+      if (!br.alive) continue;
+      br.y += f.speed * dt;
+      if (br.y + br.h / 2 > lowest) lowest = br.y + br.h / 2;
+    }
+    if (lowest >= FALL.LIMIT_Y) {
+      this.on.toast?.('☄ 防线失守！砖块触及底线', '#ff5e6c', 2400);
+      this.fx.screenFlash('#ff2e4c', 0.7);
+      this._gameOver();
+      return;
+    }
+    f.timer -= dt;
+    if (f.timer <= 0) {
+      f.timer += f.spawnEvery;
+      this._fallSpawnRow(100);
+      this.on.toast?.(`☄ 新砖块降临（${f.spawned}/${f.totalRows}）`, '#ffd166', 1200);
+    }
+    this.emitHud();
+  }
+
+  _fallCheckClear() {
+    const f = this.fall;
+    if (!f || this.state !== 'playing') return;
+    if (f.spawned < f.totalRows) return;
+    if (this.bricks.some(b => b.alive && b.type !== 'steel')) return;
+    this._fallWaveClear();
+  }
+
+  _fallWaveClear() {
+    const bonus = Math.round((FALL.WAVE_BONUS(this.wave) + this.lives * 80) * this.rewardMul);
+    this.score += bonus; this.levelScore += bonus;
+    const stars = this.wave % FALL.STAR_EVERY === 0 ? Math.round((2 + this.wave / FALL.STAR_EVERY) * this.rewardMul) : 0;
+    if (stars) this.save.addStars(stars);
+    const best = this.save.data.fallBest || (this.save.data.fallBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, this.wave);
+    best.bestScore = Math.max(best.bestScore || 0, this.score);
+    this.save.save();
+    if (this.wave >= 1) this._unlock('fallClear');
+    if (this.wave >= 10) this._unlock('fall10');
+    this.audio.play('win');
+    this.fx.screenFlash('#ffd166', 0.45);
+    this.fx.burst(VIEW.W / 2, 300, '#ffd166', 32, { speed: 280, life: 0.9 });
+    this.emitHud();
+    this.on.screen?.('fallWave', { wave: this.wave, score: this.score, bonus, stars, lives: this.lives, maxCombo: this.maxCombo });
   }
   togglePause() {
     if (this.state === 'playing') { this.state = 'paused'; this.on.screen?.('paused'); }
@@ -305,6 +420,12 @@ export class Game {
     this.time += dt;
     this.laserTimer = Math.max(0, this.laserTimer - dt);
 
+    // 陨落防线：砖块持续下压、定时生成新行、触及底线即失败
+    if (this.mode === 'fall') {
+      this._updateFall(dt);
+      if (this.state !== 'playing') { this.fx.update(dtReal); this.emitHud(); return; }
+    }
+
     // 挡板宽度（加宽道具 / 窄屏词缀平滑过渡）
     const wantW = PHYSICS.PADDLE_W * this.paddleMul * this.battleNarrow * (this.time < this.expandUntil ? 1.6 : 1);
     this.paddle.w += (wantW - this.paddle.w) * Math.min(1, dt * 8);
@@ -393,6 +514,7 @@ export class Game {
         }
         if (this.balls.length === 0) this._loseLife();
       }
+      if (this.state === 'playing' && this.mode === 'fall') this._fallCheckClear();
     }
 
     this.fx.update(dtReal);
@@ -929,6 +1051,17 @@ export class Game {
 
   _levelClear() {
     if (this.state !== 'playing') return;
+    if (this.mode === 'fall') {
+      // 陨落防线：提前清空当前砖块不算过关，继续等待后续行生成
+      if (this.fall && this.fall.spawned >= this.fall.totalRows) {
+        this.state = 'levelClear';
+        this._fallWaveClear();
+      } else if (this.fall) {
+        this.fall.timer = Math.min(this.fall.timer, 0.8);
+        this.on.toast?.('☄ 砖块清空，下一行即将降临', '#7dffcf', 1400);
+      }
+      return;
+    }
     this.state = 'levelClear';
     if (this.mode === 'rogue') { this._rogueClear(); return; }
     if (this.mode === 'endless') { this._endlessClear(); return; }
@@ -1008,6 +1141,11 @@ export class Game {
       this.on.screen?.('endlessOver', { wave: this.wave, score: this.score, bricksLeft: this.bricksLeft, rank });
       return;
     }
+    if (this.mode === 'fall') {
+      const rank = this.save.addFallResult({ name: this.save.data.playerName || '弹珠侠', score: this.score, wave: this.wave, date: Date.now() });
+      this.on.screen?.('fallOver', { wave: this.wave, score: this.score, bricksLeft: this.bricksLeft, rank });
+      return;
+    }
     const entry = { name: this.save.data.playerName || '弹珠侠', score: this.score, level: this.levelIndex + 1, date: Date.now() };
     const rank = this.save.addLeaderboard(entry);
     this.on.screen?.('gameOver', { score: this.score, level: this.levelIndex + 1, bricksLeft: this.bricksLeft, rank });
@@ -1024,7 +1162,8 @@ export class Game {
     const combo = this.balls.reduce((m, b) => (!b.stuck && b.combo > m ? b.combo : m), 0);
     const d = {
       mode: this.mode,
-      endless: this.mode === 'endless', wave: this.wave,
+      endless: this.mode === 'endless', fall: this.mode === 'fall', wave: this.wave,
+      fallLimit: FALL.LIMIT_Y, fallRows: this.fall ? `${this.fall.spawned}/${this.fall.totalRows}` : '',
       level: this.levelIndex + 1, levelName: this.level?.name || '',
       score: this.score, lives: this.lives, livesTotal: this.livesPerLevel,
       bricksLeft: this.bricksLeft, brickTotal: this.brickTotal, combo,
@@ -1093,6 +1232,24 @@ export class Game {
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const arrow = this.windAccel >= 0 ? '»»»' : '«««';
       ctx.fillText(arrow, W / 2, 62);
+      ctx.restore();
+    }
+
+    // 陨落防线：底部危险线，越接近越醒目
+    if (this.mode === 'fall') {
+      let lowest = 0;
+      for (const br of this.bricks) if (br.alive) lowest = Math.max(lowest, br.y + br.h / 2);
+      const danger = clamp((lowest - FALL.WARN_Y) / (FALL.LIMIT_Y - FALL.WARN_Y), 0, 1);
+      ctx.save();
+      ctx.globalAlpha = 0.35 + danger * (0.45 + 0.2 * Math.sin(this.time * 6));
+      ctx.strokeStyle = danger > 0.75 ? '#ff4b6b' : '#ff9f43';
+      ctx.lineWidth = 2 + danger * 2;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath(); ctx.moveTo(PHYSICS.WALL_LEFT, FALL.LIMIT_Y); ctx.lineTo(PHYSICS.WALL_RIGHT, FALL.LIMIT_Y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.7;
+      ctx.fillStyle = ctx.strokeStyle; ctx.font = 'bold 11px system-ui';
+      ctx.textAlign = 'right'; ctx.fillText('☄ 失败线', PHYSICS.WALL_RIGHT - 6, FALL.LIMIT_Y - 8);
       ctx.restore();
     }
 

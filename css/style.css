@@ -163,6 +163,8 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 .btn-rogue:hover:not(:disabled){box-shadow:0 0 22px rgba(201,163,255,.65)}
 .btn-endless{background:linear-gradient(135deg,#0d7f92,#1f4fd8);border-color:#7dffcf;box-shadow:0 6px 22px rgba(35,160,190,.42);color:#fff}
 .btn-endless:hover:not(:disabled){box-shadow:0 0 22px rgba(125,255,207,.6)}
+.btn-fall{background:linear-gradient(135deg,#b3541e,#e0893d);border-color:#ffc46b;box-shadow:0 6px 22px rgba(220,130,50,.4);color:#fff}
+.btn-fall:hover:not(:disabled){box-shadow:0 0 22px rgba(255,196,107,.62)}
 .buff-curse{color:#ffb347;border-style:dashed}
 .buff-shield{color:#7fd3ff}
 
