@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b1430">
+<meta name="description" content="弹珠风暴 Marble Storm — 物理弹珠街机游戏，发射、反弹、连击、爆裂，8 大关卡挑战。">
+<title>弹珠风暴 · Marble Storm</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="game" width="480" height="800" aria-label="弹珠游戏画面"></canvas>
+
+    <!-- HUD -->
+    <div id="hud">
+      <div class="hud-top">
+        <button id="btnPause" aria-label="暂停">❚❚</button>
+        <div class="hud-level" id="hudLevel">1 · 初识砖墙</div>
+        <div class="hud-score"><small>得分</small><b id="hudScore">0</b></div>
+      </div>
+      <div class="hud-mid"><div id="hudCombo"></div></div>
+      <div class="hud-bottom">
+        <div class="hud-chip"><small>生命</small><b id="hudBalls">♥♥♥</b></div>
+        <div id="hudBuffs"></div>
+        <div class="hud-chip"><small>砖块</small><b id="hudGoals">0/18</b></div>
+      </div>
+    </div>
+
+    <div id="toastBox"></div>
+    <div id="achieveBox"></div>
+    <div id="overlay" class="hidden"></div>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
