@@ -26,6 +26,8 @@ export const PHYSICS = {
   BRICK_TOP: 96,
   LASER_SPEED: 780,
   LASER_COOLDOWN: 0.2,
+  STALL_TIME: 9,          // 单次飞行超过该秒数未回到挡板：触发引导气流，防止近水平弹道无限循环
+  STALL_PUSH: 420,        // 引导气流的向下加速度（px/s^2）
 };
 
 // 手感调校参数（game feel）
@@ -296,3 +298,15 @@ export const META_UPGRADES = {
 };
 
 export const STORAGE_KEY = 'marble_storm_save_v2';
+
+/**
+ * 隐藏战术辅助（口令唤起；界面不展示任何入口）
+ * 口令：xingyuan（也可在舞台右上角 60px 内 2.4 秒连点 5 下）
+ */
+export const ASSIST = {
+  PASSPHRASE: 'xingyuan',
+  TAP_COUNT: 5,
+  TAP_WINDOW_MS: 2400,
+  TAP_ZONE: 60,
+  STRATEGY_LABEL: { smart: '均衡', clear: '清砖', score: '刷分', combo: '连击' },
+};

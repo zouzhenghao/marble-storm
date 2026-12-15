@@ -1,0 +1,620 @@
+/**
+ * assist.js — 隐藏「战术核心」：口令唤起的弹道推演 + 自动游玩助手
+ *
+ * 功能：
+ *   · 弹道预测：实时推演每颗弹珠到挡板的路径与接球后的最优反弹路径，画在战场上
+ *   · 自动挡板 / 全自动：自动把挡板放到最佳接球位（精确控制反弹角）、自动发射、自动开火
+ *   · 策略与前瞻：均衡 / 清砖 / 刷分 / 连击；向前推演 1~3 杆
+ *   · 自动过场：自动选遗物、选路线、事件抉择、商店采购、营火、下一关
+ *   · 快捷作弊：加命、加星币（远征）、清屏、无敌
+ *
+ * 隐秘性：界面无任何入口；输入口令（默认 xingyuan）或连点舞台右上角 5 下唤起，
+ * 再次输入口令休眠；仅当前页面会话有效，不写入存档。
+ */
+import { ASSIST, PHYSICS, RELICS, VIEW } from './config.js';
+import { readState, planLaunch, planFlight, simShot } from './assist_engine.js';
+import { clamp } from './utils.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+
+function ballStart(b) {
+  // 把真实弹珠的命中冷却（按 ball.age 记录）换算到推演时间轴（从 0 开始）
+  let cool = null;
+  if (b.hitCooldown && b.hitCooldown.size) {
+    cool = new Map();
+    for (const [id, age] of b.hitCooldown) cool.set(id, age - b.age);
+  }
+  return { x: b.x, y: b.y, vx: b.vx, vy: b.vy, r: b.r, type: b.type, combo: b.combo, cool, flightAge: b.flightAge || 0 };
+}
+
+export class AssistManager {
+  constructor({ game, save, audio, rogue, ui, input }) {
+    this.game = game; this.save = save; this.audio = audio; this.rogue = rogue; this.ui = ui; this.input = input;
+    this.unlocked = false;
+    this.panelOpen = false;
+    this.mode = 'observe';     // observe 预判 | paddle 自动板 | auto 全自动
+    this.strategy = 'smart';   // smart | clear | score | combo
+    this.depth = 1;            // 前瞻杆数 1..3
+    this.showTrail = true;
+    this.autoLaser = true;
+    this.autoFlow = true;
+    this.god = false;
+
+    this.plan = null;
+    this.launchPlan = null;
+    this.targetX = null;
+    this._clock = 0; this._sig = ''; this._planAt = -99; this._dwell = 0; this._laserCd = 0;
+    this._flowCur = null; this._flowT = 0; this._flowStage = -1;
+    this._buf = ''; this._taps = [];
+    this._domT = 0; this._renderDirty = true; this._prevState = '';
+    this._debug = [];          // 测试/调试记录：最近一次规划结果
+
+    this.panel = $('#assistPanel');
+    this.chip = $('#assistChip');
+    this.stage = $('#stage');
+    this._bind();
+    this._render();
+  }
+
+  /* ---------------- 隐藏触发 ---------------- */
+
+  _bind() {
+    window.addEventListener('keydown', e => {
+      const tag = (document.activeElement && document.activeElement.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key;
+      if (typeof k !== 'string' || k.length !== 1) { this._buf = ''; return; }
+      if (this.unlocked && (k === 'h' || k === 'H') && !e.repeat) {
+        this._togglePanel(); e.preventDefault(); this._buf = '';
+        return;
+      }
+      this._buf = (this._buf + k.toLowerCase()).slice(-24);
+      if (this._buf.endsWith(ASSIST.PASSPHRASE)) { this._buf = ''; this.toggleUnlock(); }
+    });
+
+    // 触屏隐秘入口：舞台右上角 60px 区域内 2.4 秒内连点 5 下
+    this.stage?.addEventListener('pointerdown', e => {
+      const r = this.stage.getBoundingClientRect();
+      const inZone = (r.right - e.clientX) <= ASSIST.TAP_ZONE && (e.clientY - r.top) <= ASSIST.TAP_ZONE
+        && e.clientX >= r.left && e.clientY >= r.top;
+      if (!inZone) { this._taps.length = 0; return; }
+      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      this._taps.push(now);
+      this._taps = this._taps.filter(t => now - t <= ASSIST.TAP_WINDOW_MS);
+      if (this._taps.length >= ASSIST.TAP_COUNT) { this._taps.length = 0; this.toggleUnlock(); }
+    });
+
+    this.panel?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-as]');
+      if (!btn) return;
+      e.stopPropagation();
+      this._act(btn.dataset.as, btn.dataset.val);
+    });
+    this.chip?.addEventListener('click', e => { e.stopPropagation(); this._togglePanel(); });
+  }
+
+  toggleUnlock() {
+    this.unlocked = !this.unlocked;
+    this._sig = ''; this.plan = null; this.launchPlan = null; this.targetX = null; this._dwell = 0;
+    this._flowCur = null; this._flowStage = -1;
+    if (this.unlocked) {
+      this.panelOpen = true;
+      this.mode = 'auto';
+      this.audio?.play('powerup');
+      this.ui?.toast('🧠 战术核心已接入 · 全自动推演启动', '#ffd166', 2800);
+      if (this.input) this.input.mode = 'pointer';
+    } else {
+      this.panelOpen = false;
+      this.audio?.play('ui');
+      this.ui?.toast('战术核心已休眠', '#93a9cc', 1600);
+    }
+    this._renderDirty = true;
+    this._syncDom(0);
+  }
+
+  _togglePanel() {
+    if (!this.unlocked) return;
+    this.panelOpen = !this.panelOpen;
+    this.audio?.play('ui');
+    this._renderDirty = true;
+    this._syncDom(0);
+  }
+
+  _act(kind, val) {
+    const g = this.game;
+    switch (kind) {
+      case 'collapse': this.panelOpen = false; break;
+      case 'mode':
+        this.mode = val;
+        if (val === 'observe') this.targetX = null;
+        this._sig = ''; this.plan = null; this.launchPlan = null;
+        break;
+      case 'strategy':
+        this.strategy = val; this._sig = ''; this.plan = null; this.launchPlan = null; break;
+      case 'depth':
+        this.depth = clamp(Number(val) || 1, 1, 3); this._sig = ''; this.plan = null; this.launchPlan = null; break;
+      case 'showTrail': this.showTrail = !this.showTrail; break;
+      case 'autoLaser': this.autoLaser = !this.autoLaser; break;
+      case 'autoFlow': this.autoFlow = !this.autoFlow; this._flowCur = null; this._flowStage = -1; break;
+      case 'god':
+        this.god = !this.god;
+        this.ui?.toast(this.god ? '🛡 无敌开启：弹珠掉落不损失生命' : '无敌关闭', '#7fd3ff', 1500);
+        break;
+      case 'heal': g.assistHeal?.(); break;
+      case 'coins': if (g.mode === 'rogue') g.assistGold?.(100); break;
+      case 'clear': g.assistClear?.(); break;
+    }
+    this.audio?.play('ui');
+    this._renderDirty = true;
+    this._syncDom(0);
+  }
+
+  /* ---------------- 自动过场（全自动模式） ---------------- */
+
+  tick(dtReal) {
+    this._clock += dtReal;
+    const g = this.game;
+    if (g.state !== this._prevState) { this._prevState = g.state; this._renderDirty = true; }
+    if (!this.unlocked) {
+      if (this.plan || this.targetX != null) { this.plan = null; this.launchPlan = null; this.targetX = null; }
+      return;
+    }
+    if (g.state !== 'playing') {
+      this.targetX = null; this.plan = null; this.launchPlan = null; this._sig = ''; this._dwell = 0; this._planAt = -99;
+    }
+    if (this.mode === 'auto' && this.autoFlow) this._autoFlow(dtReal);
+    else { this._flowCur = null; this._flowStage = -1; }
+    this._syncDom(dtReal);
+  }
+
+  _autoFlow(dt) {
+    const ui = this.ui, rg = this.rogue;
+    const cur = ui && ui.current;
+    if (cur !== this._flowCur) { this._flowCur = cur; this._flowT = 0; this._flowStage = -1; }
+    const delay = { levelClear: 1300, rogueReward: 1000, rogueRoute: 700, rogueEvent: 800, rogueShop: 900, rogueCampfire: 750 }[cur];
+    if (!delay) return;
+    let stage = 0;
+    if (cur === 'rogueEvent') stage = (rg && rg.run && rg.run.event && rg.run.event.result) ? 1 : 0;
+    if (stage !== this._flowStage) { this._flowStage = stage; this._flowT = 0; }
+    this._flowT += dt * 1000;
+    if (this._flowT < delay) return;
+    this._flowT = 0;
+    try {
+      switch (cur) {
+        case 'levelClear': this.game.nextLevel(); break;
+        case 'rogueReward': this._autoReward(); break;
+        case 'rogueRoute': this._autoRoute(); break;
+        case 'rogueEvent': if (stage === 1) rg.eventContinue(); else this._autoEvent(); break;
+        case 'rogueShop': this._autoShop(); break;
+        case 'rogueCampfire': this._autoCampfire(); break;
+      }
+    } catch (e) { /* 自动过场出错时不阻塞游戏，等待下一次检测 */ }
+  }
+
+  _relicScore(id) {
+    const def = RELICS[id];
+    if (!def) return 0;
+    const rarity = { common: 1, rare: 2.1, legendary: 3.6 }[def.rarity] || 1;
+    const W = {
+      storm: 2.2, infinite: 2.2, multi: 2.0, mirror: 2.4, phoenix: 2.4, supernova: 1.7,
+      shield: 1.5, laser: 1.3, wide: 1.25, crit: 1.15, bomb: 1.3, fire: 1.05, vampire: 1.1,
+      heart: 1.05, golden: 1.25, bounty: 0.95, lucky: 0.95, magnet: 1.0, time: 0.9, combo: 1.1,
+    };
+    return rarity * (W[id] || 1);
+  }
+
+  _autoReward() {
+    const rg = this.rogue, run = rg.run;
+    if (!run || !run.offers || !run.offers.length) return;
+    let bi = 0, bs = -1;
+    run.offers.forEach((id, i) => { const s = this._relicScore(id); if (s > bs) { bs = s; bi = i; } });
+    const allCommon = run.offers.every(id => RELICS[id] && RELICS[id].rarity === 'common');
+    if (allCommon && run.rerolls > 0 && run.nodeType !== 'boss') { rg.rerollReward(); return; }
+    rg.chooseReward(bi);
+  }
+
+  _autoRoute() {
+    const rg = this.rogue, run = rg.run;
+    if (!run || !run.route) return;
+    let bi = 0, bs = -1e9;
+    run.route.forEach((n, i) => {
+      let s = 0;
+      if (n.type === 'boss') s = 100;
+      else if (n.type === 'battle') s = 5.0;
+      else if (n.type === 'elite') s = (run.lives >= 3 ? 4.4 : 1.2) + (this.depth >= 2 ? 0.3 : 0);
+      else if (n.type === 'event') s = 4.0 + (run.lives <= 1 ? 0.4 : 0);
+      else if (n.type === 'shop') s = run.gold >= 80 ? 5.8 : 1.2;
+      else if (n.type === 'campfire') s = run.lives <= run.maxLives - 2 ? 6.8 : (run.lives < run.maxLives ? 4.6 : 2.6);
+      if (s > bs) { bs = s; bi = i; }
+    });
+    rg.chooseNode(bi);
+  }
+
+  _autoEvent() {
+    const rg = this.rogue, run = rg.run, ev = run && run.event;
+    if (!ev) return;
+    let bi = 0, bs = -1e9;
+    ev.def.choices.forEach((c, i) => {
+      const d = c.desc || '';
+      let v = 0;
+      if (/遗物/.test(d)) v += 4;
+      if (/生命上限|回复 \d 点生命|回满/.test(d)) v += 3;
+      if (/星币/.test(d)) v += 2;
+      if (/分/.test(d)) v += 1.5;
+      if (/挡板/.test(d)) v += 3;
+      if (/失去 1 点生命|损失 1 点生命/.test(d)) v -= (run.lives <= 2 ? 12 : 3.5);
+      if (/随机|50%|未知/.test(d)) v -= 1.2;
+      if (/花费/.test(d)) v -= 0.8;
+      if (/什么也不做|安全离开|不赌|离开|拒绝|不碰/.test(d)) v -= 0.4;
+      if (v > bs) { bs = v; bi = i; }
+    });
+    rg.eventChoice(bi);
+  }
+
+  _autoShop() {
+    const rg = this.rogue, run = rg.run;
+    if (!run || !run.shop) { rg.leaveShop?.(); return; }
+    const offers = run.shop.offers;
+    let budget = run.gold;
+    const buys = [];
+    let hi = offers.findIndex(o => o.kind === 'heal' && !o.sold);
+    if (hi >= 0 && run.lives < run.maxLives && budget >= offers[hi].price) { buys.push(hi); budget -= offers[hi].price; }
+    const relicIdx = offers.map((o, i) => ({ o, i })).filter(x => x.o.kind === 'relic' && !x.o.sold);
+    relicIdx.sort((a, b) => this._relicScore(b.o.id) / b.o.price - this._relicScore(a.o.id) / a.o.price);
+    for (const { o, i } of relicIdx) {
+      if (buys.includes(i)) continue;
+      if (budget >= o.price) { buys.push(i); budget -= o.price; }
+    }
+    let mi = offers.findIndex(o => o.kind === 'maxlife' && !o.sold);
+    if (mi >= 0 && !buys.includes(mi) && budget >= offers[mi].price && run.lives < 8) { buys.push(mi); budget -= offers[mi].price; }
+    for (const i of buys) { if (!rg.run || !rg.run.shop) break; rg.shopBuy(i); }
+    if (rg.run) rg.leaveShop();
+  }
+
+  _autoCampfire() {
+    const rg = this.rogue, run = rg.run;
+    if (!run) return;
+    rg.campfireChoice(run.lives <= run.maxLives - 2 ? 0 : 1);
+  }
+
+  /* ---------------- 面板与状态 ---------------- */
+
+  _render() {
+    const p = this.panel;
+    if (!p) return;
+    if (!this.unlocked) { p.innerHTML = ''; return; }
+    const m = (k, label) => `<button class="as-b ${this.mode === k ? 'on' : ''}" data-as="mode" data-val="${k}">${label}</button>`;
+    const s = k => `<button class="as-b ${this.strategy === k ? 'on' : ''}" data-as="strategy" data-val="${k}">${ASSIST.STRATEGY_LABEL[k]}</button>`;
+    const d = n => `<button class="as-b ${this.depth === n ? 'on' : ''}" data-as="depth" data-val="${n}">${n}杆</button>`;
+    const t = (k, label) => `<button class="as-b ${this[k] ? 'on' : ''}" data-as="${k}">${label}</button>`;
+    const rogue = this.game && this.game.mode === 'rogue';
+    p.innerHTML = `
+      <div class="as-head"><span class="as-dot"></span><b>战术核心</b><span class="as-tag">AI</span><button class="as-min" data-as="collapse" title="折叠">—</button></div>
+      <div class="as-seg">${m('observe', '预判')}${m('paddle', '自动板')}${m('auto', '全自动')}</div>
+      <div class="as-row"><span class="as-lb">策略</span><div class="as-chips">${s('smart')}${s('clear')}${s('score')}${s('combo')}</div></div>
+      <div class="as-row"><span class="as-lb">前瞻</span><div class="as-chips">${d(1)}${d(2)}${d(3)}</div></div>
+      <div class="as-row"><span class="as-lb">开关</span><div class="as-chips">${t('showTrail', '轨迹')}${t('autoLaser', '开火')}${t('autoFlow', '过场')}${t('god', '无敌')}</div></div>
+      <div class="as-plan" id="asPlan">—</div>
+      <div class="as-row"><span class="as-lb">快捷</span><div class="as-chips"><button class="as-b" data-as="heal">♥+1</button>${rogue ? '<button class="as-b" data-as="coins">🪙+100</button>' : ''}<button class="as-b danger" data-as="clear">✸清屏</button></div></div>
+      <div class="as-foot">H 折叠 · 输口令可休眠 · 仅本次会话</div>`;
+  }
+
+  _statusText() {
+    const g = this.game;
+    if (g.state !== 'playing') return '待机';
+    const plan = this.plan;
+    if (!plan) return '推演中…';
+    const modeTag = { observe: '预判', paddle: '自动板', auto: '全自动' }[this.mode] || '';
+    if (plan.kind === 'launch') {
+      const s = plan.summary;
+      let t = `发射位 x=${Math.round(plan.paddleX)} · 预估击碎 ${s.now.kills} 块 · +${s.now.score} 分`;
+      if (s.planned > 0) t += ` · 再推 ${s.planned} 杆共 +${s.total.score}`;
+      if (s.total.cleared) t = '✦ 可清场 · ' + t;
+      return t;
+    }
+    if (plan.flightOnly) return '弹道推演中 · 本击即将清场/超时';
+    if (!plan.summary || plan.paddleX == null) return '飞行中 · 推演轨迹已更新';
+    const s = plan.summary;
+    let t = `落点 x=${Math.round(plan.flight.landing.x)} → 挡板 x=${Math.round(plan.paddleX)} · 预估击碎 ${s.now.kills} 块 · +${s.now.score} 分`;
+    if (s.planned > 1) t += ` · 推演 ${s.planned} 杆共 +${s.total.score}`;
+    if (s.now.cleared) t = '✦ 可清场 · ' + t;
+    return t;
+  }
+
+  _syncDom(dt) {
+    const playing = this.game.state === 'playing';
+    if (this.chip) {
+      const show = this.unlocked && playing && !this.panelOpen;
+      this.chip.style.display = show ? 'grid' : 'none';
+      this.chip.classList.toggle('live', this.unlocked && this.mode !== 'observe');
+    }
+    if (this.panel) {
+      const show = this.unlocked && this.panelOpen && playing;
+      this.panel.style.display = show ? 'block' : 'none';
+    }
+    if (this._renderDirty) {
+      this._render();
+      this._renderDirty = false;
+      this._domT = 0;
+    }
+    this._domT -= dt;
+    if (this._domT <= 0) {
+      this._domT = 0.12;
+      const el = document.getElementById('asPlan');
+      if (el) {
+        const txt = this._statusText();
+        if (el.textContent !== txt) el.textContent = txt;
+      }
+    }
+  }
+
+  /* ---------------- 每帧控制（由 Game.update 调用） ---------------- */
+
+  /** 自动挡板：以作弊级速度把挡板放到推演好的位置（paddle.vx 置 0，使实际反弹角与推演一致） */
+  drivePaddle(dt) {
+    if (!this.unlocked || this.mode === 'observe' || this.targetX == null) return;
+    const g = this.game;
+    if (g.state !== 'playing' || dt <= 0) return;
+    const p = g.paddle;
+    const minX = p.w / 2 + PHYSICS.WALL_LEFT, maxX = PHYSICS.WALL_RIGHT - p.w / 2;
+    const tx = clamp(this.targetX, minX, maxX);
+    const dx = tx - p.x;
+    const speed = 3600;
+    if (Math.abs(dx) <= speed * dt) p.x = tx;
+    else p.x = clamp(p.x + Math.sign(dx) * speed * dt, minX, maxX);
+    p.vx = 0;
+    p.targetX = p.x;
+  }
+
+  /** 物理步进前：更新推演方案、自动发射、自动开火 */
+  control(dt) {
+    const g = this.game;
+    if (!this.unlocked || g.state !== 'playing') return;
+    const stuck = [], flying = [];
+    for (const b of g.balls) {
+      if (!b.alive) continue;
+      if (b.stuck) stuck.push(b); else flying.push(b);
+    }
+    const want = this.mode !== 'observe';
+
+    /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
+    if (stuck.length && !flying.length) {
+      const rev = g.bricksLeft * 1000 + (g.boss ? Math.max(0, g.boss.hp) : 0);
+      const sig = `L|${g.mode}|${g.levelIndex}|${this.strategy}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
+      if (!this.launchPlan || this._sig !== sig || this.launchPlan.rev !== rev || (this._clock - (this.launchPlan.at || 0) > 0.6)) {
+        const state = readState(g);
+        const lp = planLaunch(state, stuck.map(b => ({ type: b.type, r: b.r })), g.launchAngle,
+          { strategy: this.strategy, depth: this.depth, record: this.showTrail });
+        lp.at = this._clock; lp.rev = rev;
+        this.launchPlan = lp; this._sig = sig;
+        this._debug.push({ t: this._clock, kind: 'launch', value: Math.round(lp.value), kills: lp.summary.now.kills, planned: lp.summary.planned });
+        if (this._debug.length > 40) this._debug.shift();
+      }
+      this.plan = this.launchPlan;
+      this.targetX = want ? this.launchPlan.paddleX : null;
+      if (this.mode === 'auto' && this.targetX != null) {
+        if (Math.abs(g.paddle.x - this.targetX) < 1.0) this._dwell += dt; else this._dwell = 0;
+        if (this._dwell >= 0.16) { this._dwell = 0; this.launchPlan = null; g.action(); }
+      } else this._dwell = 0;
+      return;
+    }
+    this.launchPlan = null;
+
+    /* ── 飞行中：推演落点并规划接球位置 ── */
+    if (flying.length) {
+      const state = readState(g);
+      const infos = [];
+      for (const b of flying) {
+        const res = simShot(state, ballStart(b), { record: false, maxTime: 20 });
+        infos.push({ ball: b, res });
+      }
+      const landers = infos.filter(f => f.res.end === 'landing');
+      landers.sort((a, b) => a.res.landing.t - b.res.landing.t);
+      const baseSig = `F|${g.mode}|${g.levelIndex}|${this.strategy}|${this.depth}`;
+
+      if (!landers.length) {
+        // 这一杆内会清场或超时：不需要挡板接球，只显示飞行轨迹
+        if (!this.plan || this.plan.kind !== 'flight' || !this.plan.flightOnly || this._sig !== baseSig || this._clock - this._planAt > 0.25) {
+          const others = [];
+          for (const f of infos) {
+            const rr = simShot(state, ballStart(f.ball), { record: true, maxTime: 20 });
+            others.push({ id: f.ball.id, path: rr.path, end: rr.end, landing: rr.landing, marks: rr.marks });
+          }
+          this.plan = { kind: 'flight', flightOnly: true, flight: { path: others[0]?.path || [], end: others[0]?.end || 'timeout', landing: null }, others, paddleX: null, summary: null, primaryId: flying[0].id, value: 0 };
+          this._sig = baseSig; this._planAt = this._clock;
+        }
+        this.targetX = null;
+        this._autoLaserStep(g, dt, false);
+        return;
+      }
+
+      // 同一时刻只能接一颗：最早到达的一组里挑飞行收益最高的作为主目标
+      const tMin = landers[0].res.landing.t;
+      let primary = landers[0];
+      if (landers.length > 1) {
+        let bestQ = -Infinity;
+        for (const f of landers) {
+          if (f.res.landing.t - tMin > 0.10) break;
+          const q = f.res.kills * 160 + f.res.score + f.res.gold * 2 + f.res.bossDmg * 60;
+          if (q > bestQ) { bestQ = q; primary = f; }
+        }
+      }
+
+      const cur = this.plan;
+      const near = primary.res.landing.t < 0.40;
+      const sameTarget = cur && cur.kind === 'flight' && !cur.flightOnly && cur.primaryId === primary.ball.id && cur.sigBase === baseSig;
+      const interval = this.depth > 1 ? 0.30 : 0.18;
+      const due = near ? 0.04 : interval;
+      const need = !sameTarget || (this._clock - this._planAt >= due);
+
+      if (need) {
+        const opts = { strategy: this.strategy, depth: this.depth, record: true };
+        let local = false;
+        if (near && sameTarget && cur.paddleX != null) {
+          opts.depth = 1; // 近身修正只微调这一次接球反弹，避免重算前瞻拖慢帧率
+          opts.local = { center: cur.offset, range: 0.22, n: 7 };
+          local = true;
+        }
+        const fp = planFlight(state, ballStart(primary.ball), opts);
+        fp.primaryId = primary.ball.id; fp.sigBase = baseSig; fp.local = local; fp.tLanding = primary.res.landing.t;
+        fp.others = [];
+        for (const f of infos) {
+          if (f.ball.id === primary.ball.id) continue;
+          const rr = simShot(state, ballStart(f.ball), { record: true, maxTime: 20 });
+          fp.others.push({ id: f.ball.id, path: rr.path, end: rr.end, landing: rr.landing, marks: rr.marks });
+        }
+        // 非近身修正时：若上一方案明显更优且落点接近，保持原方案避免挡板来回抖动
+        const keepOld = !local && cur && cur.kind === 'flight' && !cur.flightOnly
+          && cur.sigBase === baseSig && cur.primaryId === primary.ball.id
+          && cur.planValue && fp.value < cur.planValue * 0.985
+          && cur.flight && cur.flight.landing && fp.flight && fp.flight.landing
+          && Math.abs(cur.flight.landing.t - fp.flight.landing.t) < 0.2
+          && cur.paddleX != null && fp.paddleX != null && Math.abs(cur.paddleX - fp.paddleX) < 55;
+        if (!keepOld) {
+          fp.planValue = fp.value;
+          this.plan = fp;
+          this._sig = baseSig;
+          this._debug.push({ t: this._clock, kind: 'flight', value: Math.round(fp.value), kills: fp.summary ? fp.summary.now.kills : 0, local });
+          if (this._debug.length > 40) this._debug.shift();
+        }
+        this._planAt = this._clock;
+      }
+
+      this.targetX = (want && this.plan && this.plan.kind === 'flight' && !this.plan.flightOnly) ? (this.plan.paddleX ?? null) : null;
+      this._autoLaserStep(g, dt, true);
+    }
+  }
+
+  _autoLaserStep(g, dt, canFire) {
+    if (this.mode === 'auto' && this.autoLaser && canFire && g.hasLaser && g.laserTimer <= 0) {
+      this._laserCd -= dt;
+      if (this._laserCd <= 0) { this._laserCd = 0.15; g.action(); }
+    } else this._laserCd = 0;
+  }
+
+  /* ---------------- 战场叠加绘制（由 Game.render 调用） ---------------- */
+
+  draw(ctx) {
+    if (!this.unlocked || !this.showTrail) return;
+    const g = this.game;
+    if (g.state !== 'playing') return;
+    const plan = this.plan;
+    if (!plan) return;
+    const time = this._clock;
+
+    const strokePath = (pts, color, width, dash, off, glow) => {
+      if (!pts || pts.length < 2) return;
+      ctx.save();
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.strokeStyle = color; ctx.lineWidth = width;
+      if (dash) { ctx.setLineDash(dash); ctx.lineDashOffset = off; }
+      if (glow) { ctx.shadowColor = color; ctx.shadowBlur = glow; }
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.stroke();
+      ctx.restore();
+    };
+    const drawMarks = (res, color) => {
+      if (!res || !res.marks || !res.marks.length) return;
+      const seen = new Set(); let n = 0;
+      ctx.save();
+      for (const mk of res.marks) {
+        if (n >= 26) break;
+        if (mk.kind === 'boom') {
+          ctx.strokeStyle = 'rgba(255,138,76,.9)'; ctx.lineWidth = 2;
+          ctx.shadowColor = '#ff7a45'; ctx.shadowBlur = 8;
+          ctx.beginPath(); ctx.arc(mk.x, mk.y, 17, 0, Math.PI * 2); ctx.stroke();
+          n++; continue;
+        }
+        if (mk.kind !== 'kill' && mk.kind !== 'boomKill' && mk.kind !== 'boss') continue;
+        const key = Math.round(mk.x / 6) + ':' + Math.round(mk.y / 6);
+        if (seen.has(key)) continue; seen.add(key);
+        ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.6;
+        ctx.shadowColor = color; ctx.shadowBlur = 7;
+        ctx.beginPath(); ctx.arc(mk.x, mk.y, mk.kind === 'boss' ? 15 : 9, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(mk.x, mk.y, 2.2, 0, Math.PI * 2); ctx.fill();
+        n++;
+      }
+      ctx.restore();
+    };
+    const drawGhost = (px, landing, color) => {
+      const p = g.paddle;
+      const x = px - p.w / 2, y = p.y - p.h / 2;
+      ctx.save();
+      if (landing) {
+        ctx.strokeStyle = 'rgba(143,211,255,.85)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(landing.x, landing.y + 8, 6, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = 'rgba(143,211,255,.85)';
+        ctx.beginPath(); ctx.arc(landing.x, landing.y + 8, 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = color === '#ffd166' ? 'rgba(255,209,102,.15)' : 'rgba(143,211,255,.13)';
+      ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.setLineDash([5, 4]); ctx.lineDashOffset = -time * 18;
+      ctx.shadowColor = color; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.roundRect(x, y, p.w, p.h, 7); ctx.fill(); ctx.stroke();
+      ctx.setLineDash([]);
+      // 指示箭头
+      ctx.beginPath(); ctx.moveTo(px, y - 24); ctx.lineTo(px - 5, y - 15); ctx.lineTo(px + 5, y - 15); ctx.closePath();
+      ctx.fillStyle = color; ctx.fill();
+      ctx.restore();
+    };
+
+    ctx.save();
+    if (plan.kind === 'launch') {
+      for (const f of plan.flights || []) strokePath(f.path, 'rgba(143,211,255,.82)', 1.7, [5, 5], -time * 30, 5);
+      if (plan.bounce && plan.bounce.path) {
+        strokePath(plan.bounce.path, 'rgba(255,209,102,.95)', 2.3, [8, 5], -time * 46, 9);
+        drawMarks(plan.bounce, '#ffd166');
+        if (plan.bounce.landing) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,209,102,.9)'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(plan.bounce.landing.x, plan.bounce.landing.y + 8, 6, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
+      }
+      drawGhost(plan.paddleX, null, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+    } else if (plan.flightOnly) {
+      strokePath(plan.flight?.path, 'rgba(143,211,255,.85)', 1.8, [5, 5], -time * 30, 6);
+      for (const o of plan.others || []) strokePath(o.path, 'rgba(143,211,255,.5)', 1.3, [4, 5], -time * 26, 0);
+    } else if (plan.kind === 'flight') {
+      for (const o of plan.others || []) strokePath(o.path, 'rgba(143,211,255,.45)', 1.3, [4, 5], -time * 26, 0);
+      strokePath(plan.flight?.path, 'rgba(143,211,255,.82)', 1.7, [5, 5], -time * 30, 5);
+      if (plan.bounce && plan.bounce.path) {
+        strokePath(plan.bounce.path, 'rgba(255,209,102,.95)', 2.3, [8, 5], -time * 46, 9);
+        drawMarks(plan.bounce, '#ffd166');
+        if (plan.bounce.landing) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,209,102,.9)'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(plan.bounce.landing.x, plan.bounce.landing.y + 8, 6, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
+      }
+      if (plan.paddleX != null) drawGhost(plan.paddleX, plan.flight && plan.flight.landing, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+    }
+
+    // 方案摘要条
+    const txt = this._statusText();
+    if (txt && txt !== '推演中…' && txt !== '待机') {
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      // 面板展开时避让左侧面板：摘要条右移并收窄，文字过长时自动缩小字号
+      const left = this.panelOpen ? 200 : 10;
+      const maxW = VIEW.W - left - 10;
+      const cx = left + maxW / 2, cy = g.paddle.y - 92;
+      let size = 11;
+      const font = s => `bold ${s}px "Segoe UI","PingFang SC",system-ui,sans-serif`;
+      ctx.font = font(size);
+      let tw = ctx.measureText(txt).width;
+      while (tw + 22 > maxW && size > 8) { size -= 0.5; ctx.font = font(size); tw = ctx.measureText(txt).width; }
+      const w = Math.min(maxW, tw + 22);
+      ctx.fillStyle = 'rgba(7,12,26,.82)';
+      ctx.strokeStyle = 'rgba(255,209,102,.45)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(cx - w / 2, cy - 11, w, 22, 11); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffe6a3';
+      ctx.fillText(txt, cx, cy + 0.5, w - 12);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+}

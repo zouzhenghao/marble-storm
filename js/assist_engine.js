@@ -1,0 +1,512 @@
+/**
+ * assist_engine.js — 弹道推演与最优解搜索（纯函数、无 DOM、无副作用）
+ *
+ * 用与真实战斗相同的物理（physics.js 的 collideBrick / resolveWalls / normalizeSpeed，
+ * 固定 1/240s 子步）向前模拟一颗或一组弹珠：
+ *   · 墙壁反弹、砖块弹性碰撞、砖块血量/摧毁、连击倍率计分
+ *   · 炸弹砖连锁爆炸、爆裂弹、贯穿/烈焰弹不改变弹道、首领移动与受伤/狂暴、乱流词缀
+ *   · 暴击按期望值计入（不掷随机数，结果稳定可复现）
+ *
+ * 规划器：
+ *   planLaunch()  —— 弹珠吸附在挡板上时：搜索最佳发射位 x 与发射后的整条弹道
+ *   planFlight()  —— 弹珠飞行中：先推演到挡板的落点，再搜索最佳接球偏移（反弹角度）
+ *   searchAfterLanding() —— 递归前瞻（1~3 杆），每层用束搜索控制算量
+ *
+ * 简化说明：随机触发的遗物（星爆王冠 / 爆裂核心计数）与道具掉落不纳入推演；
+ * 每次决策都会基于最新战场状态重算，偏差会在下一次重算中被纠正。
+ */
+import { PHYSICS, SCORE, ROGUE } from './config.js';
+import { collideBrick, resolveWalls, normalizeSpeed } from './physics.js';
+
+const STEP = PHYSICS.SUBSTEP;
+const R = PHYSICS.BALL_RADIUS;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const DISC = 0.72; // 前瞻折扣：越远的收益权重越低
+
+/** 各策略的评估权重 */
+export const STRATEGIES = {
+  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500 },
+  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000 },
+  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000 },
+  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200 },
+};
+
+const KILL_W = { normal: 1, tough: 1.15, hard: 1.3, power: 1.75, bomb: 1.7, gold: 2.0 };
+
+/* =========================================================================
+ * 战场快照
+ * ========================================================================= */
+
+/** 从运行中的 Game 读取一份可用于推演的纯数据战场快照 */
+export function readState(game) {
+  const relic = game.relic || null;
+  const slow = game.time < game.slowUntil ? 0.55 : 1;
+  const bricks = [];
+  for (const b of game.bricks) {
+    if (!b.alive) continue;
+    bricks.push({
+      id: b.id, x: b.x, y: b.y, w: b.w, h: b.h,
+      hp: b.hp, maxHp: b.maxHp, type: b.type,
+      steel: b.type === 'steel', isBoss: !!b.isBoss, guard: !!b.guard,
+      alive: true,
+      score: b.def && b.def.score ? b.def.score : 0,
+      goldDef: b.def && b.def.gold ? b.def.gold : 0,
+    });
+  }
+  let bossAi = null;
+  if (game.boss && game.boss.alive) {
+    const bd = game.boss.bossDef || {};
+    const sp = (bd.moveSpeed || 1.2) * (game.boss.enraged ? 1.4 : 1);
+    bossAi = {
+      id: game.boss.id, sp,
+      amp: (PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT) / 2 - game.boss.w / 2 - 10,
+      baseY: game.boss.baseY, t0: game.time,
+    };
+  }
+  const critChance = relic && relic.critChance ? relic.critChance : 0;
+  return {
+    bricks,
+    paddleY: game.paddle.y, paddleH: game.paddle.h, paddleW: game.paddle.w,
+    launchAngle: game.launchAngle,
+    speed: game.ballSpeed * slow,
+    maxAngle: Math.min(1.32, PHYSICS.BOUNCE_ANGLE * game.controlMul),
+    comboPer: relic && relic.comboPer ? relic.comboPer : SCORE.COMBO_PER,
+    comboBonus: 1 + game.save.upgradeLevel('combo') * 0.25,
+    double: game.time < game.doubleUntil ? 2 : 1,
+    critExpected: 1 + 2 * critChance, // 暴击 ×3 的期望倍率
+    rogue: game.mode === 'rogue',
+    relic: relic ? { ...relic } : {},
+    affixWind: !!game.affixWind,
+    windT: game.windT || 0,
+    powerups: game.powerups.map(p => ({ x: p.x, y: p.y, r: p.r || 15, type: p.type })),
+    bossAi,
+  };
+}
+
+/* =========================================================================
+ * 单次飞行推演
+ * ========================================================================= */
+
+function multOf(combo, st) {
+  const lv = Math.min(SCORE.COMBO_MAX, 1 + Math.floor(combo / st.comboPer) * SCORE.COMBO_STEP);
+  return lv * st.comboBonus * st.double;
+}
+function addScoreOf(base, ball, st) {
+  return Math.round(base * multOf(ball ? ball.combo : 0, st));
+}
+function brickScoreOf(base, ball, st) {
+  return Math.round(base * st.critExpected * multOf(ball ? ball.combo : 0, st));
+}
+function goldOf(br, st) {
+  if (!st.rogue) return 0;
+  let g = (ROGUE.GOLD_PER_BRICK[br.type] || 3) + (br.goldDef || 0);
+  if (st.relic.bounty) g += st.relic.bounty * 10;
+  return Math.round(g);
+}
+
+/**
+ * 从 start 状态推演一颗弹珠，直到：回到挡板平面（end:'landing'）、清屏（'clear'）或超时（'timeout'）。
+ * @param {object} state  readState() 的快照（只读）
+ * @param {object} start  { x,y,vx,vy,r,type,combo,cool? }
+ * @param {object} opts   { bricks?, record?, maxTime? }  bricks 可传入上一段推演后的砖块副本以续算
+ */
+export function simShot(state, start, opts = {}) {
+  const bricks = opts.bricks ? opts.bricks.map(b => ({ ...b })) : state.bricks.map(b => ({ ...b }));
+  const record = !!opts.record;
+  const maxTime = opts.maxTime || 20;
+  const ball = {
+    x: start.x, y: start.y, vx: start.vx, vy: start.vy, r: start.r || R,
+    type: start.type || 'normal', combo: start.combo || 0, age: 0, exploded: false,
+  };
+  let flightAge = start.flightAge || 0;
+  const cool = new Map();
+  if (start.cool) for (const [k, v] of start.cool) cool.set(k, v);
+
+  const res = {
+    bricks, end: 'timeout', landing: null, time: 0,
+    kills: 0, killW: 0, hits: 0, score: 0, gold: 0,
+    bossDmg: 0, bossKilled: false, cleared: false, explosions: 0,
+    comboMax: ball.combo,
+    path: record ? [{ x: ball.x, y: ball.y }] : null,
+    marks: record ? [] : null,
+  };
+
+  let bossRef = null;
+  if (state.bossAi) bossRef = bricks.find(b => b.id === state.bossAi.id) || null;
+  const paddleTop = state.paddleY - state.paddleH / 2;
+  const speed = state.speed;
+  const mark = (x, y, kind) => { if (record) res.marks.push({ x, y, kind }); };
+
+  const isCleared = () => {
+    if (res.cleared) return true;
+    if (bossRef && bossRef.alive) return false;
+    for (const b of bricks) {
+      if (b.alive && !b.steel && !b.isBoss && !b.guard) return false;
+    }
+    res.cleared = true;
+    return true;
+  };
+
+  const bossDown = (br, b) => {
+    if (!br.alive) return;
+    br.alive = false;
+    res.bossKilled = true;
+    res.score += addScoreOf(800, b, state);
+    if (state.rogue) res.gold += ROGUE.BOSS_GOLD + (state.relic.bounty || 0) * 10;
+    for (const o of bricks) if (o !== br && o.alive) o.alive = false;
+    res.cleared = true;
+    mark(br.x, br.y, 'boss');
+  };
+
+  const destroy = (br, b, viaExplosion) => {
+    if (!br.alive) return;
+    br.alive = false;
+    res.kills++;
+    res.killW += KILL_W[br.type] || 1;
+    if (b) { b.combo++; if (b.combo > res.comboMax) res.comboMax = b.combo; }
+    res.score += brickScoreOf(br.score, b, state);
+    res.gold += goldOf(br, state);
+    if (viaExplosion && state.rogue && state.relic.supernova) res.gold += 8;
+    mark(br.x, br.y, viaExplosion ? 'boomKill' : 'kill');
+  };
+
+  const explode = (x, y, b, depth) => {
+    res.explosions++;
+    mark(x, y, 'boom');
+    const rad = 92 * (state.relic.supernova ? 1.5 : 1);
+    const chain = [];
+    for (const br of bricks) {
+      if (!br.alive) continue;
+      const d = Math.hypot(x - br.x, y - br.y);
+      if (br.isBoss) {
+        if (d < rad + 40) {
+          br.hp -= 4; res.bossDmg += 4;
+          if (br.hp <= 0) { bossDown(br, b); return; }
+        }
+        continue;
+      }
+      if (br.steel) continue;
+      if (d >= rad) continue;
+      const isBomb = br.type === 'bomb';
+      destroy(br, b, true);
+      if (isBomb && depth < 3) chain.push(br);
+    }
+    for (const cb of chain) {
+      if (res.cleared) break;
+      explode(cb.x, cb.y, null, depth + 1);
+    }
+  };
+
+  const hitBrick = (br, b) => {
+    if (!br.alive) return;
+    if (br.steel) { res.hits++; return; }
+    if (br.isBoss) {
+      if (b.type === 'bomb' && !b.exploded) {
+        b.exploded = true;
+        explode(br.x, br.y, b, 1);
+        return;
+      }
+      res.hits++;
+      br.hp -= 1; res.bossDmg += 1;
+      res.score += addScoreOf(60, b, state);
+      mark(br.x, br.y, 'bossHit');
+      if (br.hp <= 0) bossDown(br, b);
+      return;
+    }
+    if (b.type === 'bomb' && !b.exploded) {
+      b.exploded = true;
+      explode(br.x, br.y, b, 1);
+      return; // 爆裂弹不改弹道，继续飞行
+    }
+    res.hits++;
+    br.hp -= 1;
+    if (br.hp > 0) {
+      res.score += addScoreOf(30, b, state);
+      return;
+    }
+    destroy(br, b, false);
+    if (br.type === 'bomb' && !res.cleared) explode(br.x, br.y, b, 1);
+  };
+
+  let t = 0;
+  let stepN = 0;
+  while (t < maxTime) {
+    t += STEP;
+    ball.age += STEP;
+    flightAge += STEP;
+    if (bossRef && bossRef.alive) {
+      const a = state.bossAi;
+      bossRef.x = 240 + Math.sin((a.t0 + t) * a.sp) * a.amp;
+      bossRef.y = a.baseY + Math.sin((a.t0 + t) * a.sp * 0.7) * 7;
+    }
+    ball.x += ball.vx * STEP;
+    ball.y += ball.vy * STEP;
+    resolveWalls(ball);
+
+    const preVx = ball.vx, preVy = ball.vy;
+    const pass = ball.type === 'pierce' || ball.type === 'fire';
+    for (const br of bricks) {
+      if (!br.alive) continue;
+      if (Math.abs(ball.x - br.x) > br.w / 2 + ball.r + 2) continue;
+      if (Math.abs(ball.y - br.y) > br.h / 2 + ball.r + 2) continue;
+      const last = cool.get(br.id);
+      if (last !== undefined && ball.age - last < 0.04) continue;
+      const normal = collideBrick(ball, br);
+      if (normal) {
+        cool.set(br.id, ball.age);
+        hitBrick(br, ball);
+        if (pass) { ball.vx = preVx; ball.vy = preVy; }
+        if (isCleared()) break;
+      }
+    }
+    if (res.cleared) break;
+
+    if (ball.vy > 0 && ball.y + ball.r >= paddleTop) {
+      res.landing = { x: ball.x, y: paddleTop - ball.r - 0.5, vx: ball.vx, vy: ball.vy, t };
+      res.end = 'landing';
+      break;
+    }
+
+    if (state.affixWind) ball.vx += Math.sin((state.windT + t) * 0.9) * 130 * STEP;
+    if (flightAge > PHYSICS.STALL_TIME) ball.vy += PHYSICS.STALL_PUSH * STEP;
+    normalizeSpeed(ball, speed);
+
+    if (record) { stepN++; if (stepN % 3 === 0 && res.path.length < 1500) res.path.push({ x: ball.x, y: ball.y }); }
+  }
+  if (record) res.path.push({ x: ball.x, y: ball.y });
+  res.time = t;
+  return res;
+}
+
+/* =========================================================================
+ * 评估
+ * ========================================================================= */
+
+function shotValue(res, strat) {
+  let v = res.score * strat.score + res.killW * strat.kill + res.gold * strat.gold
+    + res.bossDmg * strat.boss + res.comboMax * strat.combo;
+  if (res.bossKilled) v += strat.bossKill;
+  if (res.cleared) v += strat.clear;
+  return v;
+}
+
+function powerupBonus(state, paddleX, strat) {
+  if (!state.powerups || !state.powerups.length) return 0;
+  const half = state.paddleW / 2;
+  let best = 0;
+  for (const pu of state.powerups) {
+    if (pu.y < state.paddleY - 190 || pu.y > state.paddleY + 10) continue;
+    if (Math.abs(pu.x - paddleX) <= half + (pu.r || 15) - 4) best = Math.max(best, strat.powerup);
+  }
+  return best;
+}
+
+function combine(list) {
+  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0 };
+  for (const r of list) {
+    if (!r) continue;
+    o.kills += r.kills; o.score += r.score; o.gold += r.gold;
+    o.bossDmg += r.bossDmg; o.hits += r.hits;
+    o.bossKilled = o.bossKilled || r.bossKilled;
+    o.cleared = o.cleared || r.cleared;
+    if (r.comboMax > o.comboMax) o.comboMax = r.comboMax;
+  }
+  return o;
+}
+
+function chainOf(node) {
+  const out = [];
+  let nd = node;
+  while (nd) { out.push(nd.res); nd = nd.next; }
+  return out;
+}
+
+/* =========================================================================
+ * 接球后反弹搜索（可递归前瞻）
+ * ========================================================================= */
+
+function offsetsFor(opts, isTop) {
+  if (isTop && opts.local) {
+    const { center, range, n } = opts.local;
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(clamp(center - range + (2 * range * i) / (n - 1), -1, 1));
+    return out;
+  }
+  const n = isTop ? (opts.bounceSamples || 33) : (opts.nextSamples || 9);
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(-1 + (2 * i) / (n - 1));
+  return out;
+}
+
+/**
+ * 已知落点 → 枚举挡板位置（等价于枚举接球偏移/反弹角）→ 推演并打分。
+ * 返回最优候选 { paddleX, offset, res, val, total, next }；depth>1 时对前几名做下一杆前瞻。
+ */
+function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) {
+  const strat = STRATEGIES[opts.strategy] || STRATEGIES.smart;
+  const half = state.paddleW / 2;
+  const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
+  const maxAngle = state.maxAngle, speed = state.speed;
+  const cands = [];
+  const seen = new Set();
+  for (const off of offsetsFor(opts, isTop)) {
+    const px = clamp(landing.x - off * half, padMin, padMax);
+    const key = Math.round(px * 2);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const act = clamp((landing.x - px) / half, -1, 1);
+    const ang = act * maxAngle;
+    const start = {
+      x: landing.x, y: landing.y,
+      vx: Math.sin(ang) * speed, vy: -Math.cos(ang) * speed,
+      r: opts.r || R, type: opts.ballType || 'normal', combo: 0,
+    };
+    const res = simShot(state, start, { bricks, record: false });
+    let val = shotValue(res, strat) + powerupBonus(state, px, strat);
+    if (res.end === 'landing') val -= Math.abs(res.landing.x - 240) * 0.02;
+    cands.push({ paddleX: px, offset: act, res, val, start, bricksIn: bricks });
+  }
+  if (!cands.length) return null;
+  cands.sort((a, b) => b.val - a.val);
+  const beam = depth > 1 ? (depth >= 3 ? 3 : 2) : 1;
+  let best = null;
+  for (let k = 0; k < Math.min(beam, cands.length); k++) {
+    const c = cands[k];
+    let total = c.val, next = null;
+    if (depth > 1 && c.res.end === 'landing' && !c.res.cleared && !c.res.bossKilled) {
+      next = searchAfterLanding(state, c.res.bricks, c.res.landing, opts, depth - 1, false, false);
+      if (next) total += next.total * DISC;
+    }
+    c.total = total; c.next = next;
+    if (!best || total > best.total) best = c;
+  }
+  // 只为最终选中的方案录一次完整轨迹（避免给全部候选分配路径数组）
+  if (best && isTop && record) {
+    best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true });
+  }
+  return best;
+}
+
+/* =========================================================================
+ * 对外规划接口
+ * ========================================================================= */
+
+/**
+ * 飞行中弹珠：推演到落点并规划最佳接球位置与反弹后的弹道。
+ * @param {object} state readState() 快照
+ * @param {object} ball  { x,y,vx,vy,r,type,combo }
+ * @param {object} opts  { strategy, depth, record, bounceSamples, local, maxTime }
+ */
+export function planFlight(state, ball, opts = {}) {
+  const strat = STRATEGIES[opts.strategy] || STRATEGIES.smart;
+  const depth = clamp(Math.round(opts.depth || 1), 1, 3);
+  const flight = simShot(state, ball, { record: opts.record !== false, maxTime: opts.maxTime || 20 });
+  const baseVal = shotValue(flight, strat);
+  const plan = {
+    kind: 'flight', flight, bounce: null, next: null, paddleX: null, offset: 0,
+    value: baseVal, depth,
+  };
+  if (flight.end === 'landing' && !flight.cleared) {
+    const best = searchAfterLanding(state, flight.bricks, flight.landing,
+      { ...opts, ballType: ball.type || 'normal' }, depth, true, true);
+    if (best) {
+      plan.paddleX = best.paddleX;
+      plan.offset = best.offset;
+      plan.bounce = best.res;
+      plan.next = best.next;
+      plan.value = baseVal + best.total;
+    }
+  }
+  const chain = plan.bounce ? chainOf({ res: plan.bounce, next: plan.next }) : [];
+  plan.summary = {
+    now: combine([flight, chain[0]]),
+    total: combine([flight, ...chain]),
+    planned: chain.length,
+  };
+  return plan;
+}
+
+/**
+ * 弹珠吸附在挡板上：搜索最佳发射位，并（可选）向前推演 1~2 杆。
+ * @param {object} state readState() 快照
+ * @param {Array} stuck  [{ type, r }]（多颗吸附弹珠时按发射时的横向偏移/角度展开）
+ * @param {number} launchAngle 游戏当前的发射角
+ * @param {object} opts  { strategy, depth, record, launchSamples }
+ */
+export function planLaunch(state, stuck, launchAngle, opts = {}) {
+  const strat = STRATEGIES[opts.strategy] || STRATEGIES.smart;
+  const depth = clamp(Math.round(opts.depth || 1), 1, 3);
+  const n = stuck.length;
+  const half = state.paddleW / 2;
+  const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
+  const samples = opts.launchSamples || 37;
+  const record = opts.record !== false;
+
+  const evalPx = (px, doRecord, doDepth) => {
+    let bricks = state.bricks.map(b => ({ ...b }));
+    const flights = [];
+    let value = 0, cleared = false;
+    for (let k = 0; k < n; k++) {
+      const b = stuck[k];
+      const r = b.r || R;
+      const off = k - (n - 1) / 2;
+      const bx = px + off * (r * 2 + 6);
+      const by = state.paddleY - state.paddleH / 2 - r - 2;
+      const angle = launchAngle + off * 0.2;
+      const start = {
+        x: bx, y: by,
+        vx: Math.sin(angle) * state.speed, vy: -Math.cos(angle) * state.speed,
+        r, type: b.type || 'normal', combo: 0,
+      };
+      const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20 });
+      bricks = res.bricks;
+      value += shotValue(res, strat);
+      flights.push(res);
+      if (res.cleared) { cleared = true; break; }
+    }
+    let bounce = null;
+    let total = value;
+    if (doDepth > 1 && !cleared && flights.length === 1 && flights[0].end === 'landing') {
+      bounce = searchAfterLanding(state, flights[0].bricks, flights[0].landing,
+        { ...opts, ballType: stuck[0].type || 'normal' }, doDepth - 1, doRecord, true);
+      if (bounce) total += bounce.total * DISC;
+    }
+    return { paddleX: px, flights, bounce, baseValue: value, value: total, cleared };
+  };
+
+  // 第一轮：粗筛全部发射位（当前杆收益）
+  const cands = [];
+  for (let i = 0; i < samples; i++) {
+    const px = padMin + (padMax - padMin) * (i / (samples - 1));
+    cands.push(evalPx(px, false, 1));
+  }
+  cands.sort((a, b) => b.baseValue - a.baseValue);
+
+  // 第二轮：对前几名做前瞻，选出总价值最高者
+  let chosen = cands[0];
+  if (depth > 1) {
+    const beam = depth >= 3 ? 3 : 2;
+    let bestTotal = -Infinity;
+    for (let k = 0; k < Math.min(beam, cands.length); k++) {
+      const c = cands[k];
+      const ev = evalPx(c.paddleX, false, depth);
+      c.flights = ev.flights; c.bounce = ev.bounce; c.value = ev.value; c.cleared = ev.cleared;
+      if (ev.value > bestTotal) { bestTotal = ev.value; chosen = c; }
+    }
+  }
+  // 第三轮：按需重算一次带轨迹记录的最终方案
+  const finalC = record ? evalPx(chosen.paddleX, true, depth) : chosen;
+
+  const chain = chainOf(finalC.bounce);
+  const plan = {
+    kind: 'launch', paddleX: finalC.paddleX,
+    flights: finalC.flights, bounce: chain[0] || null, next: finalC.bounce ? finalC.bounce.next : null,
+    value: finalC.value, depth,
+  };
+  plan.summary = {
+    now: combine(finalC.flights),
+    total: combine([...finalC.flights, ...chain]),
+    planned: chain.length,
+  };
+  return plan;
+}

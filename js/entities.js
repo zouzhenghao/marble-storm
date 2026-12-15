@@ -21,14 +21,17 @@ export class Ball {
     this.age = 0;
     this.exploded = false;
     this.relicFire = false;      // 由遗物「烈焰涂装」转换的球（接球后恢复普通）
+    this.flightAge = 0;          // 本次飞行时长（秒）；超过 PHYSICS.STALL_TIME 触发引导气流
   }
   launch(angle, speed) {
     this.stuck = false;
+    this.flightAge = 0;
     this.vx = Math.sin(angle) * speed;
     this.vy = -Math.cos(angle) * speed;   // 向上发射
   }
   update(dt) {
     this.age += dt;
+    this.flightAge += dt;
     this.trail.push({ x: this.x, y: this.y });
     if (this.trail.length > 12) this.trail.shift();
   }
@@ -63,6 +66,18 @@ export class Ball {
     ctx.restore();
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath(); ctx.arc(this.x - this.r * 0.32, this.y - this.r * 0.34, this.r * 0.22, 0, TAU); ctx.fill();
+    // 引导气流提示：飞行过久时在球下方显示向下箭头
+    if (this.flightAge > 9) {
+      ctx.save();
+      ctx.globalAlpha = 0.55 + 0.35 * Math.sin(this.flightAge * 8);
+      ctx.fillStyle = '#8fd3ff'; ctx.shadowColor = '#38a8ff'; ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(this.x, this.y + this.r + 12);
+      ctx.lineTo(this.x - 5, this.y + this.r + 4);
+      ctx.lineTo(this.x + 5, this.y + this.r + 4);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
   }
 }
 

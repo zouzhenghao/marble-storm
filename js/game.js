@@ -5,7 +5,7 @@ import {
 } from './config.js';
 import { clamp, rand, pick, randInt, TAU } from './utils.js';
 import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
-import { Ball, Paddle, PowerUp, Laser, LevelBuilder, RogueBuilder } from './entities.js';
+import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder } from './entities.js';
 import { Effects } from './particles.js';
 
 export class Game {
@@ -16,6 +16,7 @@ export class Game {
 
     this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|summary|...
     this.mode = 'classic'; // classic | rogue
+    this.assist = null;    // 隐藏战术辅助（由 main.js 注入；未解锁时为 null 行为）
     this.relic = null;     // 远征战斗中的遗物效果表
     this.affixes = [];     // 当前战斗词缀
     this.actIndex = 0;     // 远征幕（背景配色）
@@ -250,6 +251,9 @@ export class Game {
     }
     if (this.paddle.flash > 0) this.paddle.flash = Math.max(0, this.paddle.flash - dt * 4);
 
+    // 隐藏辅助：同一帧内先更新推演方案，再自动挡板（吸附球跟随与物理步进都使用新位置）
+    if (this.assist) { this.assist.control(dt); this.assist.drivePaddle(dt); }
+
     // 吸附球跟随挡板（多球横向排开）
     let si = 0;
     const stuckN = this.balls.filter(b => b.stuck).length;
@@ -420,6 +424,7 @@ export class Game {
 
       if (collidePaddle(ball, this.paddle, this.controlMul)) {
         this.paddle.flash = 1;
+        ball.flightAge = 0;
         this.audio.play('bumper');
         this.fx.burst(ball.x, this.paddle.y - 8, '#7fd3ff', 6, { speed: 120, angle: -Math.PI / 2 });
         ball.combo = 0;   // 新一次飞行，连击重置
@@ -437,6 +442,8 @@ export class Game {
       }
 
       if (this.affixWind) ball.vx += this.windAccel * h;
+      // 反卡死：单次飞行过久（近水平来回弹）时施加向下的引导气流，保证弹珠回到挡板
+      if (ball.flightAge > PHYSICS.STALL_TIME) ball.vy += PHYSICS.STALL_PUSH * h;
       const speed = this.ballSpeed * (this.time < this.slowUntil ? FEEL.SLOWMO_SCALE : 1);
       normalizeSpeed(ball, speed);
     }
@@ -749,12 +756,21 @@ export class Game {
       run.lives = Math.min(9, run.lives + n);
       this.lives = run.lives;
     } else {
-      this.lives = Math.min(9, this.lives + n);
+      this.lives = Math.min(Math.max(1, this.livesPerLevel), this.lives + n);
     }
   }
 
   _loseLife() {
     if (this.state !== 'playing') return;
+    // 隐藏辅助：无敌——弹珠掉落不扣生命，直接补发一颗
+    if (this.assist && this.assist.god) {
+      this.nextBallType = 'normal';
+      this._spawnStuckBalls(1);
+      this.audio.play('shield');
+      this.fx.text(this.paddle.x, this.paddle.y - 50, '🛡 无敌', { color: '#7fd3ff', size: 15 });
+      this.emitHud();
+      return;
+    }
     if (this.mode === 'rogue') { this._rogueLoseLife(); return; }
     this.lives--;
     this.lostThisLevel++;
@@ -775,6 +791,15 @@ export class Game {
     const run = this.rogue && this.rogue.run;
     if (!run) { this._gameOver(); return; }
     const ballCount = 1 + (this.relic.multi || 0) + (this.relic.mirror || 0);
+
+    // 隐藏辅助：无敌
+    if (this.assist && this.assist.god) {
+      this._spawnStuckBalls(ballCount);
+      this.audio.play('shield');
+      this.fx.text(this.paddle.x, this.paddle.y - 50, '🛡 无敌', { color: '#7fd3ff', size: 15 });
+      this.emitHud();
+      return;
+    }
 
     // 遗物「相位护盾」
     if (this.battleShield > 0) {
@@ -970,8 +995,70 @@ export class Game {
     const stuck = this.balls.find(b => b.stuck);
     if (stuck && this.state === 'playing') this._drawAimGuide(ctx, stuck);
     this.fx.drawWorld(ctx);
+    if (this.assist) this.assist.draw(ctx);
     ctx.restore();
     this.fx.drawScreen(ctx, W, H);
+  }
+
+  /* ---------------- 隐藏辅助的快捷功能 ---------------- */
+
+  assistHeal() {
+    if (this.state !== 'playing') return 0;
+    if (this.mode === 'rogue') this._rogueHeal(1);
+    else { this.lives = Math.min(9, this.lives + 1); if (this.lives > this.livesPerLevel) this.livesPerLevel = this.lives; }
+    this.audio.play('powerup');
+    this.fx.text(this.paddle.x, this.paddle.y - 56, '♥ 生命 +1', { color: '#7dffcf', size: 15 });
+    this.fx.ring(this.paddle.x, this.paddle.y - 20, '#7dffcf', { maxR: 70, width: 3 });
+    this.save.save();
+    this.emitHud();
+    return 1;
+  }
+
+  assistGold(n = 100) {
+    if (this.state !== 'playing' || this.mode !== 'rogue' || !this.rogue || !this.rogue.run) return 0;
+    const run = this.rogue.run;
+    run.gold += n; run.goldEarned += n;
+    this.audio.play('powerup');
+    this.fx.text(this.paddle.x, this.paddle.y - 56, `🪙 星币 +${n}`, { color: '#ffd166', size: 15 });
+    this.save.save();
+    this.emitHud();
+    return n;
+  }
+
+  /** 清屏：摧毁场上所有可破坏砖块（首领直接击破）；钢块与不可破坏要素不受影响 */
+  assistClear() {
+    if (this.state !== 'playing') return 0;
+    const boss = this.bricks.find(b => b.alive && b.isBoss);
+    if (boss) {
+      this.audio.play('explode');
+      boss.hp = 0;
+      this._bossDown(boss, null);
+      return 1;
+    }
+    this.audio.play('explode');
+    this.fx.screenFlash('#ffd166', 0.55);
+    this.fx.addShake(10, this.shakeOn);
+    this.fx.addHitstop(0.05);
+    let n = 0;
+    for (const br of this.bricks) {
+      if (!br.alive || br.type === 'steel') continue;
+      br.alive = false;
+      if (!br.guard) this.bricksLeft = Math.max(0, this.bricksLeft - 1);
+      n++;
+      this.fx.burst(br.x, br.y, br.def.color, 8, { speed: 190 });
+      this.fx.ring(br.x, br.y, br.def.glow, { maxR: 34 });
+      this._scoreBrick(br, null);
+      if (this.mode === 'rogue') {
+        const g = this._gainGold(br);
+        if (br.type === 'gold') this.fx.text(br.x, br.y - 26, `+${g}🪙`, { color: '#ffd166', size: 12 });
+        if (this.affixRegen && !br.guard && ['normal', 'tough', 'hard'].includes(br.type)) this.regenPool.push(br);
+      }
+      if (br.type === 'power') this._dropPowerup(br.x, br.y, true);
+    }
+    this.regenPool = []; this.regenLeft = 0; this.bricksLeft = 0;
+    if (!(this.boss && this.boss.alive)) this._levelClear();
+    this.emitHud();
+    return n;
   }
 
   _drawAimGuide(ctx, ball) {

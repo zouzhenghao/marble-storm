@@ -6,6 +6,7 @@ import { InputManager } from './input.js';
 import { Game } from './game.js';
 import { UI } from './ui.js';
 import { RogueManager } from './rogue.js';
+import { AssistManager } from './assist.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -40,8 +41,12 @@ rogue.game = game;
 ui = new UI({ save, audio, game, input, rogue });
 input.onFirstGesture = () => { audio.init(); audio.resume(); };
 
-// 暴露调试句柄（控制台可用：__MS.game / __MS.rogue / __MS.save）
-window.__MS = { game, save, ui, input, audio, rogue };
+// 隐藏战术核心：无界面入口，口令唤起（见 config.js ASSIST）
+const assist = new AssistManager({ game, save, audio, rogue, ui, input });
+game.assist = assist;
+
+// 暴露调试句柄（控制台可用：__MS.game / __MS.rogue / __MS.assist / __MS.save）
+window.__MS = { game, save, ui, input, audio, rogue, assist };
 
 ui.show('menu');
 
@@ -52,6 +57,7 @@ function loop(now) {
   last = now;
   if (dt > 0.05) dt = 0.05;         // 防穿透：限制单帧步长
   game.update(dt);
+  assist.tick(dt);
   ctx.save();
   ctx.setTransform(canvas.width / VIEW.W, 0, 0, canvas.height / VIEW.H, 0, 0);
   game.render(ctx);

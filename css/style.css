@@ -250,3 +250,28 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 .codex-item b{font-size:13px}
 .codex-item small{display:block;font-size:10.5px;color:var(--sub);line-height:1.45;margin-top:1px}
 .codex-item.unseen{opacity:.5}
+
+/* =========================================================================
+ * 隐藏战术核心（口令唤起；未解锁时元素均 display:none，界面无入口）
+ * ========================================================================= */
+#assistChip{position:absolute;left:9px;bottom:56px;z-index:9;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:14px;color:#ffd166;background:rgba(7,12,26,.72);border:1px solid rgba(255,209,102,.4);box-shadow:0 0 14px rgba(255,209,102,.22);cursor:pointer;opacity:.55;transition:opacity .2s,transform .15s;touch-action:manipulation}
+#assistChip:hover{opacity:1;transform:scale(1.06)}
+#assistChip.live{border-color:#ffd166;animation:asPulse 1.4s ease-in-out infinite}
+@keyframes asPulse{0%,100%{box-shadow:0 0 8px rgba(255,209,102,.3)}50%{box-shadow:0 0 20px rgba(255,209,102,.75)}}
+#assistPanel{position:absolute;left:8px;bottom:56px;z-index:9;width:186px;background:rgba(6,11,24,.92);backdrop-filter:blur(9px);border:1px solid rgba(255,209,102,.32);border-radius:12px;padding:7px 8px;font-size:10.5px;line-height:1.35;color:#dbe7ff;box-shadow:0 12px 36px rgba(0,0,0,.6);user-select:none;touch-action:manipulation}
+#assistPanel .as-head{display:flex;align-items:center;gap:5px;margin-bottom:6px}
+#assistPanel .as-head b{font-size:11.5px;color:#ffe6a3;letter-spacing:.5px}
+#assistPanel .as-dot{width:6px;height:6px;border-radius:50%;background:#ffd166;box-shadow:0 0 8px #ffd166;flex:none}
+#assistPanel .as-tag{font-size:8px;letter-spacing:1px;color:#93a9cc;border:1px solid rgba(147,169,204,.35);border-radius:6px;padding:0 4px;line-height:12px}
+#assistPanel .as-min{margin-left:auto;width:20px;height:18px;border-radius:6px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#93a9cc;font-size:11px;line-height:1;cursor:pointer}
+#assistPanel .as-seg{display:flex;gap:4px;margin-bottom:5px}
+#assistPanel .as-seg .as-b{flex:1;padding:5px 0;font-size:11px;border-radius:8px}
+#assistPanel .as-row{display:flex;align-items:center;gap:4px;margin-bottom:4px}
+#assistPanel .as-lb{flex:none;width:24px;color:#7f93b5;font-size:9.5px}
+#assistPanel .as-chips{display:flex;flex-wrap:wrap;gap:3px;flex:1;min-width:0}
+#assistPanel .as-b{background:rgba(22,36,68,.85);border:1px solid rgba(120,170,255,.18);color:#b9cbe6;border-radius:7px;padding:3px 6px;font-size:10px;font-weight:700;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+#assistPanel .as-b:hover{border-color:rgba(255,209,102,.45);color:#fff}
+#assistPanel .as-b.on{background:linear-gradient(135deg,rgba(255,180,60,.28),rgba(255,110,110,.22));border-color:#ffd166;color:#ffe6a3;box-shadow:0 0 8px rgba(255,209,102,.25)}
+#assistPanel .as-b.danger{color:#ff9fb0;border-color:rgba(255,120,140,.32)}
+#assistPanel .as-plan{background:rgba(255,209,102,.08);border:1px dashed rgba(255,209,102,.32);border-radius:8px;padding:4px 6px;font-size:10px;color:#ffe6a3;line-height:1.45;margin:2px 0 5px;min-height:24px;word-break:break-all}
+#assistPanel .as-foot{font-size:8.5px;color:#6f86ad;text-align:center;margin-top:3px;letter-spacing:.3px}
