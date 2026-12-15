@@ -95,6 +95,8 @@ export const ACHIEVEMENTS = [
   { id: 'rogueWin',    name: '星渊征服者', desc: '通关裂隙远征', icon: '🏆' },
   { id: 'combo15',     name: '弹幕风暴', desc: '单次飞行达成 15 连击', icon: '🌪' },
   { id: 'clear8',      name: '星渊前夜', desc: '通过第 8 关', icon: '🌠' },
+  { id: 'endless10',   name: '无尽行者', desc: '在无尽挑战中抵达第 10 波', icon: '♾' },
+  { id: 'endless20',   name: '永动核心', desc: '在无尽挑战中抵达第 20 波', icon: '🌀' },
 ];
 
 /**
@@ -204,6 +206,30 @@ export const SCORE = {
   COMBO_STEP: 0.5,
   COMBO_MAX: 5,
   LIFE_BONUS: 400,      // 每剩余生命
+};
+
+/* =========================================================================
+ * 无尽挑战（Endless）数据表：波次无限递进，每 10 波一场首领战
+ * ========================================================================= */
+export const ENDLESS = {
+  START_LIVES: 4,        // 起始生命（另加「生命储备」升级）
+  MAX_LIVES: 9,
+  HEAL_EVERY: 5,         // 每通过 5 波回复 1 点生命
+  SPEED_STEP: 7,         // 每波球速增量（渐进，不制造断崖）
+  BOSS_EVERY: 10,        // 每 10 波首领
+  BOSS_HP_STEP: 0.12,    // 首领血量随波次增长比例
+  WAVE_BONUS: w => 350 + w * 110,
+  LIFE_BONUS: 90,
+  STAR_EVERY: 5,         // 每 5 波额外星星（可用于技能升级）
+  // 8 列字符画：N 普通 / T 加固 / H 坚硬 / S 钢 / P 星星 / B 炸弹 / G 黄金 / . 空
+  PATTERNS: [
+    { minWave: 1,  rows: ['NNNNNNNN', 'NNNNNNNN', '..P..P..'] },
+    { minWave: 2,  rows: ['TNNNNNNT', '.NNNNNN.', '..P..P..', '...BB...'] },
+    { minWave: 3,  rows: ['HTTTTTTH', '.NNNNNN.', '..P.P.P..', '.S....S.'] },
+    { minWave: 5,  rows: ['TTTTTTTT', '.HHHHHH.', 'NP.NN.PN', '..B..B..'] },
+    { minWave: 7,  rows: ['HT.T.T.H', '.NNNNNN.', 'P.S..S.P', '..TTTT..', '...GG...'] },
+    { minWave: 10, rows: ['HHHHHHHH', 'T.TTTT.T', '.N.PP.N.', 'B.S..S.B', '..TTTT..', '...GG...'] },
+  ],
 };
 
 /* =========================================================================

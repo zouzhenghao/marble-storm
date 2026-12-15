@@ -38,6 +38,9 @@ export class UI {
       paused: () => this._paused(),
       levelClear: () => this._levelClear(data),
       gameOver: () => this._gameOver(data),
+      endlessWave: () => this._endlessWave(data),
+      endlessOver: () => this._endlessOver(data),
+      endlessBoard: () => this._endlessBoard(),
       shop: () => this._shop(),
       achievements: () => this._achievements(),
       leaderboard: () => this._leaderboard(),
@@ -69,6 +72,9 @@ export class UI {
       /* 经典 */
       case 'play': g.startLevel(0, true); break;
       case 'continue': g.startLevel(clamp(this.save.data.unlockedLevel, 0, LEVELS.length - 1), true); break;
+      case 'endless': case 'endlessAgain': g.startEndless(); break;
+      case 'endlessNext': g.nextWave(); break;
+      case 'endlessBoard': this.show('endlessBoard'); break;
       case 'levels': this.show('levelSelect'); break;
       case 'level': g.startLevel(Number(val), true); break;
       case 'tutorial': this.show('tutorial'); break;
@@ -127,6 +133,7 @@ export class UI {
     if (this.current !== 'playing') return;
     const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== String(v)) el.textContent = v; };
     const rogue = d.mode === 'rogue';
+    const endless = d.mode === 'endless';
     set('hudScore', d.score.toLocaleString());
     set('hudBalls', '♥'.repeat(Math.max(0, d.lives)));
 
@@ -156,22 +163,21 @@ export class UI {
           relicBox.innerHTML = chips + more;
         }
       }
-      if (bossBox) {
-        if (d.boss) {
-          bossBox.style.display = 'block';
-          set('hudBossName', d.boss.name + (d.boss.enraged ? ' · 狂暴' : ''));
-          set('hudBossHp', `${d.boss.hp} / ${d.boss.maxHp}`);
-          const fill = $('#hudBossFill'); if (fill) fill.style.width = `${Math.max(0, d.boss.hp / d.boss.maxHp * 100)}%`;
-          bossBox.classList.toggle('enraged', !!d.boss.enraged);
-        } else bossBox.style.display = 'none';
-      }
     } else {
-      set('hudLevel', `${d.level} · ${d.levelName}`);
+      set('hudLevel', endless ? `第 ${d.wave} 波 · 无尽挑战` : `${d.level} · ${d.levelName}`);
       set('hudGoals', `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
       if (goldChip) goldChip.style.display = 'none';
       if (brickChip) brickChip.style.display = '';
-      if (bossBox) bossBox.style.display = 'none';
       if (relicBox && this._relicKey !== '') { this._relicKey = ''; relicBox.innerHTML = ''; }
+    }
+    if (bossBox) {
+      if (d.boss) {
+        bossBox.style.display = 'block';
+        set('hudBossName', d.boss.name + (d.boss.enraged ? ' · 狂暴' : ''));
+        set('hudBossHp', `${d.boss.hp} / ${d.boss.maxHp}`);
+        const fill = $('#hudBossFill'); if (fill) fill.style.width = `${Math.max(0, d.boss.hp / d.boss.maxHp * 100)}%`;
+        bossBox.classList.toggle('enraged', !!d.boss.enraged);
+      } else bossBox.style.display = 'none';
     }
 
     const combo = $('#hudCombo');
@@ -235,6 +241,7 @@ export class UI {
   _menu() {
     const d = this.save.data;
     const rogueBest = d.rogueBest || {};
+    const endlessBest = d.endlessBest || {};
     return `<div class="screen menu-screen">
       <div class="logo">
         <div class="logo-orbit"><span>●</span></div>
@@ -250,6 +257,7 @@ export class UI {
         <button class="btn btn-primary" data-act="play">▶ 开始游戏</button>
         ${d.unlockedLevel > 0 ? `<button class="btn" data-act="continue">⏩ 从第 ${clamp(d.unlockedLevel + 1, 1, LEVELS.length)} 关继续</button>` : ''}
         <button class="btn btn-rogue" data-act="rogueHub">🌀 裂隙远征 <em>ROGUE · 最远 ${rogueBest.bestFloor || 0} 层</em></button>
+        <button class="btn btn-endless" data-act="endless">♾ 无尽挑战 <em>ENDLESS · 最高 ${endlessBest.bestWave || 0} 波</em></button>
         <button class="btn" data-act="levels">🗺 关卡选择</button>
         <button class="btn" data-act="shop">✨ 技能升级 <em>${this.save.availableStars}★ 可用</em></button>
       </div>
@@ -291,6 +299,7 @@ export class UI {
         <div class="tut-card"><b>④ 角度与连击</b><p>用挡板<b>边缘</b>接球可打出更大反弹角度，掌控方向。弹珠连续击砖不断累积连击，每 3 连击提升倍率，最高 5 倍。剩余生命越多，星级奖励越高。</p></div>
         <div class="tut-card"><b>⑤ 道具与特殊弹</b><div class="tut-grid">${types}</div><p>道具还包括加宽挡板、激光炮、多重弹、慢动作、额外生命与双倍积分。</p></div>
         <div class="tut-card"><b>⑥ 裂隙远征（Rogue）</b><p>主菜单进入 <b>🌀 裂隙远征</b>：15 层随机路线，每场胜利三选一遗物构筑流派，战斗带随机词缀，第 5 / 10 / 15 层挑战首领赢取传说遗物。失败也能获得<b>星尘</b>，在星尘祭坛永久变强。</p></div>
+        <div class="tut-card"><b>⑦ ♾ 无尽挑战</b><p>波次无限递进：每波砖阵更难、球速更快，每 5 波回复 1 命并奖励星星，每 <b>10 波一场首领战</b>。生命跨波保留，掉光即结算得分与波次，并写入独立的「无尽榜」。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
@@ -299,15 +308,19 @@ export class UI {
   _paused() {
     const g = this.game;
     const rogue = g.mode === 'rogue';
+    const endless = g.mode === 'endless';
     const stats = rogue
       ? `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>生命 <b>${g.lives}</b></span></div>
          ${this._statusStrip(this.rogue.status())}`
       : `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>剩余生命 <b>${g.lives}</b></span></div>`;
-    return `<div class="screen modal-screen">${this._header('⏸ 游戏暂停', `${rogue ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}` : `关卡 ${g.levelIndex + 1} · ${g.level.name}`}`)}
+    const subtitle = rogue
+      ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}`
+      : endless ? `♾ 第 ${g.wave} 波 · 无尽挑战` : `关卡 ${g.levelIndex + 1} · ${g.level.name}`;
+    return `<div class="screen modal-screen">${this._header('⏸ 游戏暂停', subtitle)}
       ${stats}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="resume">▶ 继续游戏</button>
-        ${rogue ? '' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
+        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
         <button class="btn" data-act="settings">⚙ 设置</button>
         <button class="btn btn-danger" data-act="${rogue ? 'abandon' : 'menu'}">${rogue ? '🏳 放弃远征' : '⌂ 返回主菜单'}</button>
       </div>
@@ -340,6 +353,53 @@ export class UI {
         <button class="btn" data-act="levels">🗺 关卡选择</button>
         <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
       </div>
+    </div>`;
+  }
+
+  _endlessWave(d) {
+    const next = d.wave + 1;
+    const bossNext = next % 10 === 0;
+    return `<div class="screen modal-screen">${this._header('♾ 波次通过！', `第 ${d.wave} 波${d.isBoss ? ' · 首领击破' : ''} · 乘胜追击`)}
+      <div class="result-grid">
+        <div><small>本波得分</small><b>${d.score.toLocaleString()}</b></div>
+        <div><small>过关奖励</small><b>+${d.bonus.toLocaleString()}</b></div>
+        <div><small>剩余生命</small><b>♥ ${d.lives}</b></div>
+        <div><small>最高连击</small><b>${d.maxCombo}</b></div>
+      </div>
+      ${d.stars ? `<p class="rank-note">🌟 额外获得 ${d.stars} 颗星星</p>` : ''}
+      <p class="hint">下一波：第 ${next} 波${bossNext ? ' · 👑 首领战！' : ' · 砖阵更强、球速更快'}${next % 5 === 1 ? ' · ♥ 休整回血' : ''}</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="endlessNext">下一波 ▶</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _endlessOver(d) {
+    const best = this.save.data.endlessBest || {};
+    return `<div class="screen modal-screen">${this._header('💥 无尽挑战结束', `抵达第 ${d.wave} 波 · 历史最高 ${best.bestWave || 0} 波`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 进入无尽榜第 ${d.rank + 1} 名！</p>` : ''}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="endlessAgain">↻ 再来一局</button>
+        <button class="btn" data-act="endlessBoard">📊 无尽榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _endlessBoard() {
+    const best = this.save.data.endlessBest || {};
+    const list = this.save.data.endlessLeaderboard || [];
+    const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
+      <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
+      <span class="lb-name">${e.name}</span>
+      <span class="lb-level">第 ${e.wave} 波</span>
+      <span class="lb-score">${e.score.toLocaleString()}</span>
+    </div>`).join('') : '<p class="empty">暂无记录，去无尽挑战创造第一名吧！</p>';
+    return `<div class="screen">${this._header('♾ 无尽榜', `最高 ${best.bestWave || 0} 波 · 最高 ${(best.bestScore || 0).toLocaleString()} 分 · 本地 TOP 10`)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
   }
 
@@ -386,6 +446,7 @@ export class UI {
     </div>`).join('') : '<p class="empty">暂无记录，快去创造第一名吧！</p>';
     return `<div class="screen">${this._header('📊 本地排行榜', '经典模式 · 记录保存在此设备 · TOP 10')}
       <div class="scroll-list">${items}</div>
+      <button class="btn" data-act="endlessBoard">♾ 查看无尽榜</button>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
   }

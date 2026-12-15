@@ -1,11 +1,11 @@
 /** game.js — 打砖块核心编排：状态机、挡板接球、砖块击破、遗物/词缀/首领、计分、渲染 */
 import {
   VIEW, PHYSICS, FEEL, LEVELS, POWERUPS, BRICK_TYPES, SCORE, ACHIEVEMENTS,
-  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES,
+  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS,
 } from './config.js';
 import { clamp, rand, pick, randInt, TAU } from './utils.js';
 import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
-import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder } from './entities.js';
+import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder, EndlessBuilder } from './entities.js';
 import { Effects } from './particles.js';
 
 export class Game {
@@ -15,7 +15,8 @@ export class Game {
     this.fx = new Effects();
 
     this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|summary|...
-    this.mode = 'classic'; // classic | rogue
+    this.mode = 'classic'; // classic | rogue | endless
+    this.wave = 0;         // 无尽挑战当前波次
     this.assist = null;    // 隐藏战术辅助（由 main.js 注入；未解锁时为 null 行为）
     this.relic = null;     // 远征战斗中的遗物效果表
     this.affixes = [];     // 当前战斗词缀
@@ -130,6 +131,72 @@ export class Game {
     else { this.on.screen?.('menu'); this.on.toast?.('全部关卡通关！你是打砖大师 👑', '#ffd166', 5000); }
   }
   retryLevel() { this.startLevel(this.levelIndex, true); }
+
+  /* ---------------- 无尽挑战流程 ---------------- */
+
+  startEndless() {
+    this.mode = 'endless';
+    this.relic = null;
+    this.wave = 0;
+    this.score = 0;
+    this.maxCombo = 0;
+    this.lives = Math.min(ENDLESS.MAX_LIVES, ENDLESS.START_LIVES + this.extraLives);
+    const best = this.save.data.endlessBest || (this.save.data.endlessBest = {});
+    best.runs = (best.runs || 0) + 1;
+    this.save.save();
+    this._nextEndlessWave();
+  }
+
+  _nextEndlessWave() {
+    this.mode = 'endless';
+    this.wave++;
+    const isBoss = this.wave % ENDLESS.BOSS_EVERY === 0;
+    this._resetBattleCounters();
+    this.actIndex = isBoss ? 2 : (this.wave % (ENDLESS.BOSS_EVERY * 2) < ENDLESS.BOSS_EVERY ? 0 : 1);
+    this.level = { name: `无尽 · 第 ${this.wave} 波${isBoss ? ' · 首领' : ''}`, tip: null };
+
+    const b = new EndlessBuilder({ wave: this.wave });
+    this.bricks = b.build().bricks;
+    this.boss = this.bricks.find(x => x.isBoss) || null;
+    this.brickTotal = this.bricks.filter(br => br.type !== 'steel' && !br.isBoss && !br.guard).length;
+    this.bricksLeft = this.brickTotal;
+    this.livesPerLevel = Math.max(1, this.lives);
+    this.ballSpeed = Math.min(PHYSICS.SPEED_MAX, PHYSICS.BALL_SPEED + (this.wave - 1) * ENDLESS.SPEED_STEP + (isBoss ? 10 : 0));
+    this.levelScore = 0;
+    this.maxCombo = 0;
+    this.lostThisLevel = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.nextBallType = 'normal';
+    this.time = 0; this.laserTimer = 0;
+
+    // 每 5 波小幅回血，保持长局可持续性（不超过上限）
+    if (this.wave > 1 && (this.wave - 1) % ENDLESS.HEAL_EVERY === 0 && this.lives < ENDLESS.MAX_LIVES) {
+      this.lives = Math.min(ENDLESS.MAX_LIVES, this.lives + 1);
+      this.on.toast?.(`♥ 休整回复：生命 +1（${this.lives}/${ENDLESS.MAX_LIVES}）`, '#7dffcf', 2200);
+    }
+    this.livesPerLevel = Math.max(1, this.lives);
+
+    const px = this.paddle.x;
+    this.paddle = new Paddle();
+    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * this.paddleMul / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * this.paddleMul / 2 - 0.1);
+    this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
+    this.paddle.targetX = this.paddle.x;
+    this.balls = []; this.powerups = []; this.lasers = [];
+    this._spawnStuckBalls(1);
+    this.fx.clear();
+    this.state = 'playing';
+    this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    this.on.screen?.('playing');
+    this.on.toast?.(isBoss
+      ? `♾ 第 ${this.wave} 波 · ${this.boss?.bossName || '首领'} 来袭！`
+      : `♾ 第 ${this.wave} 波 · ${this.brickTotal} 块砖`, isBoss ? '#ffd166' : '#8fd3ff', 2600);
+    this.emitHud();
+  }
+
+  nextWave() {
+    if (this.mode !== 'endless' || this.state !== 'levelClear') return;
+    this._nextEndlessWave();
+  }
   togglePause() {
     if (this.state === 'playing') { this.state = 'paused'; this.on.screen?.('paused'); }
     else if (this.state === 'paused') { this.state = 'playing'; this.on.screen?.('playing'); }
@@ -864,6 +931,7 @@ export class Game {
     if (this.state !== 'playing') return;
     this.state = 'levelClear';
     if (this.mode === 'rogue') { this._rogueClear(); return; }
+    if (this.mode === 'endless') { this._endlessClear(); return; }
     const livesLeft = Math.max(0, this.lives);
     const bonus = Math.round(livesLeft * SCORE.LIFE_BONUS * this.rewardMul);
     this.score += bonus; this.levelScore += bonus;
@@ -890,6 +958,28 @@ export class Game {
     });
   }
 
+  _endlessClear() {
+    const bonus = Math.round((ENDLESS.WAVE_BONUS(this.wave) + this.lives * ENDLESS.LIFE_BONUS) * this.rewardMul);
+    this.score += bonus; this.levelScore += bonus;
+    const stars = this.wave % ENDLESS.STAR_EVERY === 0 ? Math.round((2 + this.wave / ENDLESS.STAR_EVERY) * this.rewardMul) : 0;
+    if (stars) this.save.addStars(stars);
+    const best = this.save.data.endlessBest || (this.save.data.endlessBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, this.wave);
+    best.bestScore = Math.max(best.bestScore || 0, this.score);
+    this.save.save();
+    if (this.wave >= 10) this._unlock('endless10');
+    if (this.wave >= 20) this._unlock('endless20');
+    this.audio.play('win');
+    this.fx.screenFlash('#ffd166', 0.5);
+    this.fx.burst(VIEW.W / 2, 300, '#ffd166', 36, { speed: 300, life: 1.0 });
+    this.emitHud();
+    this.on.screen?.('endlessWave', {
+      wave: this.wave, score: this.score, bonus, stars,
+      lives: this.lives, maxCombo: this.maxCombo,
+      isBoss: this.wave % ENDLESS.BOSS_EVERY === 0,
+    });
+  }
+
   _rogueClear() {
     const run = this.rogue && this.rogue.run;
     if (!run) return;
@@ -913,6 +1003,11 @@ export class Game {
     this.state = 'gameOver';
     this.audio.play('lose');
     if (this.mode === 'rogue') { this.on.rogueDefeat?.(); return; }
+    if (this.mode === 'endless') {
+      const rank = this.save.addEndlessResult({ name: this.save.data.playerName || '弹珠侠', score: this.score, wave: this.wave, date: Date.now() });
+      this.on.screen?.('endlessOver', { wave: this.wave, score: this.score, bricksLeft: this.bricksLeft, rank });
+      return;
+    }
     const entry = { name: this.save.data.playerName || '弹珠侠', score: this.score, level: this.levelIndex + 1, date: Date.now() };
     const rank = this.save.addLeaderboard(entry);
     this.on.screen?.('gameOver', { score: this.score, level: this.levelIndex + 1, bricksLeft: this.bricksLeft, rank });
@@ -929,6 +1024,7 @@ export class Game {
     const combo = this.balls.reduce((m, b) => (!b.stuck && b.combo > m ? b.combo : m), 0);
     const d = {
       mode: this.mode,
+      endless: this.mode === 'endless', wave: this.wave,
       level: this.levelIndex + 1, levelName: this.level?.name || '',
       score: this.score, lives: this.lives, livesTotal: this.livesPerLevel,
       bricksLeft: this.bricksLeft, brickTotal: this.brickTotal, combo,
@@ -949,9 +1045,9 @@ export class Game {
       d.floor = run.floor; d.floorMax = run.floorMax; d.nodeType = run.nodeType;
       d.gold = run.gold + this.battleGold;
       d.relics = run.relics;
-      if (this.boss && this.boss.alive) {
-        d.boss = { name: this.boss.bossName, hp: Math.max(0, this.boss.hp), maxHp: this.boss.maxHp, enraged: !!this.boss.enraged };
-      }
+    }
+    if ((this.mode === 'rogue' || this.mode === 'endless') && this.boss && this.boss.alive) {
+      d.boss = { name: this.boss.bossName, hp: Math.max(0, this.boss.hp), maxHp: this.boss.maxHp, enraged: !!this.boss.enraged };
     }
     this.on.hud?.(d);
   }
@@ -960,7 +1056,9 @@ export class Game {
 
   render(ctx) {
     const W = VIEW.W, H = VIEW.H;
-    const pal = this.mode === 'rogue' ? (ROGUE_ACTS[this.actIndex] || ROGUE_ACTS[0]) : null;
+    const pal = this.mode === 'rogue'
+      ? (ROGUE_ACTS[this.actIndex] || ROGUE_ACTS[0])
+      : (this.mode === 'endless' && this.boss && this.boss.alive ? ROGUE_ACTS[2] : null);
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, pal ? pal.bg[0] : '#0b1430');
     bg.addColorStop(0.6, pal ? pal.bg[1] : '#101d3f');

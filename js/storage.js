@@ -24,6 +24,10 @@ const DEFAULT = {
   relicsSeen: {},            // relicId -> timestamp（图鉴）
   rogueBest: { bestScore: 0, bestFloor: 0, wins: 0, runs: 0 },
   rogueLeaderboard: [],      // [{name, score, floor, victory, date}]
+
+  // ── 无尽挑战（Endless）──
+  endlessBest: { bestWave: 0, bestScore: 0, runs: 0 },
+  endlessLeaderboard: [],    // [{name, score, wave, date}]
 };
 
 function deepMerge(base, patch) {
@@ -43,8 +47,10 @@ const fresh = () => ({
   meta: { ...DEFAULT.meta },
   relicsSeen: {},
   rogueBest: { ...DEFAULT.rogueBest },
+  endlessBest: { ...DEFAULT.endlessBest },
   leaderboard: [],
   rogueLeaderboard: [],
+  endlessLeaderboard: [],
 });
 
 export class SaveManager {
@@ -60,9 +66,11 @@ export class SaveManager {
       merged.settings = deepMerge(DEFAULT.settings, parsed.settings || {});
       merged.meta = deepMerge(DEFAULT.meta, parsed.meta || {});
       merged.rogueBest = deepMerge(DEFAULT.rogueBest, parsed.rogueBest || {});
+      merged.endlessBest = deepMerge(DEFAULT.endlessBest, parsed.endlessBest || {});
       merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
       if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
       if (!Array.isArray(merged.rogueLeaderboard)) merged.rogueLeaderboard = [];
+      if (!Array.isArray(merged.endlessLeaderboard)) merged.endlessLeaderboard = [];
       return merged;
     } catch (e) {
       console.warn('存档读取失败，使用默认存档', e);
@@ -155,5 +163,20 @@ export class SaveManager {
       this.data.relicsSeen[id] = Date.now();
       this.save();
     }
+  }
+
+  /* ---------------- 无尽挑战（Endless） ---------------- */
+
+  /** 记录一次无尽失败：更新最佳波次/得分并写入独立榜单，返回本地名次 */
+  addEndlessResult(entry) {
+    const best = this.data.endlessBest || (this.data.endlessBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, entry.wave || 0);
+    best.bestScore = Math.max(best.bestScore || 0, entry.score || 0);
+    if (!Array.isArray(this.data.endlessLeaderboard)) this.data.endlessLeaderboard = [];
+    this.data.endlessLeaderboard.push(entry);
+    this.data.endlessLeaderboard.sort((a, b) => (b.score - a.score) || ((b.wave || 0) - (a.wave || 0)));
+    this.data.endlessLeaderboard = this.data.endlessLeaderboard.slice(0, 10);
+    this.save();
+    return this.data.endlessLeaderboard.findIndex(e => e === entry);
   }
 }

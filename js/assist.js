@@ -255,7 +255,7 @@ export class AssistManager {
     const ui = this.ui, rg = this.rogue;
     const cur = ui && ui.current;
     if (cur !== this._flowCur) { this._flowCur = cur; this._flowT = 0; this._flowStage = -1; }
-    const delay = { levelClear: 1300, rogueReward: 1000, rogueRoute: 700, rogueEvent: 800, rogueShop: 900, rogueCampfire: 750 }[cur];
+    const delay = { levelClear: 1300, endlessWave: 1100, rogueReward: 1000, rogueRoute: 700, rogueEvent: 800, rogueShop: 900, rogueCampfire: 750 }[cur];
     if (!delay) return;
     let stage = 0;
     if (cur === 'rogueEvent') stage = (rg && rg.run && rg.run.event && rg.run.event.result) ? 1 : 0;
@@ -266,6 +266,7 @@ export class AssistManager {
     try {
       switch (cur) {
         case 'levelClear': this.game.nextLevel(); break;
+        case 'endlessWave': this.game.nextWave(); break;
         case 'rogueReward': this._autoReward(); break;
         case 'rogueRoute': this._autoRoute(); break;
         case 'rogueEvent': if (stage === 1) rg.eventContinue(); else this._autoEvent(); break;

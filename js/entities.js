@@ -1,5 +1,5 @@
 /** entities.js — 弹珠、挡板、砖块（含首领核心）、道具、激光 + 关卡构建器（经典 & 远征） */
-import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS } from './config.js';
+import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS, ENDLESS, BOSSES } from './config.js';
 import { rand, randInt, clamp, TAU, weightedPick } from './utils.js';
 
 let UID = 1;
@@ -420,6 +420,89 @@ export class RogueBuilder extends LevelBuilder {
     }
     return a;
   }
+  _retype(br, type) {
+    br.type = type;
+    br.def = BRICK_TYPES[type];
+    br.hp = br.maxHp = br.def.hp;
+  }
+}
+
+/** 无尽挑战构建器：模板池随机抽取 + 波次强化；每 10 波首领战 */
+export class EndlessBuilder extends LevelBuilder {
+  constructor({ wave = 1 } = {}) {
+    super();
+    this.wave = Math.max(1, wave);
+  }
+
+  build() {
+    if (this.wave % ENDLESS.BOSS_EVERY === 0) return this._buildBoss();
+    const pool = ENDLESS.PATTERNS.filter(p => p.minWave <= this.wave);
+    const pat = pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))];
+    this.pattern(pat.rows, 100);
+
+    // 波次强化：普通砖逐步升级为加固 / 坚硬
+    const up = Math.min(0.55, 0.04 + this.wave * 0.035);
+    for (const br of this.bricks) {
+      if (br.type === 'normal' && Math.random() < up) this._retype(br, 'tough');
+      else if (br.type === 'tough' && Math.random() < up * 0.5) this._retype(br, 'hard');
+    }
+
+    const flex = this._shuffle(this.bricks.filter(b => b.type !== 'steel'));
+    // 保底 2 块星星砖，让无尽模式持续有道具供给
+    for (let i = 0; i < 2 && flex.length; i++) this._retype(flex.shift(), 'power');
+    if (this.wave >= 3) for (let i = 0; i < (this.wave >= 8 ? 3 : 2) && flex.length; i++) this._retype(flex.pop(), 'bomb');
+    if (this.wave >= 4 && flex.length) this._retype(flex.pop(), 'gold');
+    // 高波次追加钢块（不计入过关条件）
+    if (this.wave >= 6) {
+      const n = Math.min(4, Math.floor(this.wave / 6) + 1);
+      let placed = 0, tries = 0;
+      while (placed < n && tries++ < 60) {
+        const col = randInt(0, 7), row = randInt(0, pat.rows.length);
+        const p = this.gridPos(col, row, 100);
+        if (p.y > 400) continue;
+        if (this.bricks.some(b => Math.abs(b.x - p.x) < 54 && Math.abs(b.y - p.y) < 28)) continue;
+        this.bricks.push(new Brick(p.x, p.y, 'steel'));
+        placed++;
+      }
+    }
+    return this;
+  }
+
+  _buildBoss() {
+    const rank = Math.min(BOSSES.length - 1, Math.floor(this.wave / ENDLESS.BOSS_EVERY) - 1);
+    const base = BOSSES[rank];
+    const def = {
+      ...base,
+      name: `无尽 · ${base.name}`,
+      hp: Math.round(base.hp * (1 + this.wave / ENDLESS.BOSS_EVERY * ENDLESS.BOSS_HP_STEP)),
+      spawnEvery: Math.max(4.5, base.spawnEvery - this.wave / ENDLESS.BOSS_EVERY * 0.3),
+    };
+    this.pattern(def.arena || [], 128);
+    const flex = this.bricks.filter(b => b.type !== 'steel');
+    if (flex.length) this._retype(flex[Math.floor(Math.random() * flex.length)], 'power');
+    const core = new Brick(240, def.coreY || 300, 'boss', def.w, def.h);
+    core.isBoss = true;
+    core.def = { ...BRICK_TYPES.boss, color: def.color, glow: def.glow, name: def.name };
+    core.hp = core.maxHp = def.hp;
+    core.bossDef = def;
+    core.bossName = def.name;
+    core.bossIndex = def.index;
+    core.spawnTimer = def.spawnEvery || 9;
+    core.baseY = core.y;
+    core.enraged = false;
+    core.pulse = 0;
+    this.bricks.push(core);
+    return this;
+  }
+
+  _shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
   _retype(br, type) {
     br.type = type;
     br.def = BRICK_TYPES[type];
