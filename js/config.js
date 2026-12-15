@@ -93,6 +93,8 @@ export const ACHIEVEMENTS = [
   { id: 'rogueBoss',   name: '弑核者', desc: '击败一名裂隙首领', icon: '👑' },
   { id: 'rogueFloor10', name: '裂隙行者', desc: '在远征中抵达第 10 层', icon: '🌌' },
   { id: 'rogueWin',    name: '星渊征服者', desc: '通关裂隙远征', icon: '🏆' },
+  { id: 'combo15',     name: '弹幕风暴', desc: '单次飞行达成 15 连击', icon: '🌪' },
+  { id: 'clear8',      name: '星渊前夜', desc: '通过第 8 关', icon: '🌠' },
 ];
 
 /**
@@ -158,13 +160,41 @@ export const LEVELS = [
   },
   {
     name: '终极砖潮', lives: 5, speedAdd: 84,
-    tip: '最终关！所有砖块类型齐聚，用连击打出高分。',
+    tip: '所有砖块类型齐聚，用连击打出高分；撑过去还有两道终局试炼。',
     build(b) {
       b.rect(8, 2, 'hard', 92);
       b.row(6, 'steel', 154);
       b.rect(7, 2, 'tough', 185);
       b.row(6, 'power', 247);
       b.pattern(['..G..G..', '...B....'], 278);
+    }
+  },
+  {
+    name: '熔火回廊', lives: 5, speedAdd: 96,
+    tip: '炸弹砖夹在回廊两侧，一次引爆就能清掉半条走廊。',
+    build(b) {
+      b.pattern([
+        'H..TT..H',
+        'H.NNNN.H',
+        'T.P..P.T',
+        '..BTTB..',
+        '.N....N.',
+      ], 96);
+      b.row(3, 'steel', 278);
+    }
+  },
+  {
+    name: '星渊终局', lives: 5, speedAdd: 108,
+    tip: '最终试炼：硬砖穹顶、炸弹走廊与黄金核心，全部一次清算。',
+    build(b) {
+      b.pattern([
+        'HHHHHHHH',
+        'T..NN..T',
+        'B.P..P.B',
+        '.TTTTTT.',
+        '..G..G..',
+      ], 96);
+      b.row(3, 'steel', 270);
     }
   },
 ];
@@ -300,13 +330,16 @@ export const META_UPGRADES = {
 export const STORAGE_KEY = 'marble_storm_save_v2';
 
 /**
- * 隐藏战术辅助（口令唤起；界面不展示任何入口）
- * 口令：xingyuan（也可在舞台右上角 60px 内 2.4 秒连点 5 下）
+ * 隐藏战术核心（口令唤起；舞台右上角保留一枚很淡的 ◈ 提示）
+ * 唤起：输入口令 xingyuan（任意界面 / 游戏内均可）
+ *   · 桌面端：直接敲键盘；非标准键盘用 e.code 兜底；悬停 ◈ 可看提示
+ *   · 触屏 / 无键盘设备：点 ◈ 3 下（3 秒内）或长按 ◈ 0.85 秒；右上角 72px 内连点 3 下同样有效
  */
 export const ASSIST = {
   PASSPHRASE: 'xingyuan',
-  TAP_COUNT: 5,
-  TAP_WINDOW_MS: 2400,
-  TAP_ZONE: 60,
+  TAP_COUNT: 3,
+  TAP_WINDOW_MS: 3000,
+  TAP_ZONE: 72,
+  HOLD_MS: 850,
   STRATEGY_LABEL: { smart: '均衡', clear: '清砖', score: '刷分', combo: '连击' },
 };

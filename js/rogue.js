@@ -56,8 +56,24 @@ const EVENTS = [
   {
     icon: '🧪', title: '不稳定药剂', text: '一瓶冒着气泡的紫色药剂放在石台上，标签潦草地写着：「效果未知，后果自负。」',
     choices: [
-      { label: '一饮而尽', desc: '随机：回复 2 生命 / 获得普通遗物 / 损失 1 生命', apply: ctx => { const r = Math.random(); if (r < 0.4) { const n = ctx.heal(2); return { text: `药剂意外地甘甜，生命 +${n}。`, color: '#7dffcf' }; } if (r < 0.75) { const id = ctx.relic(['common']); return id ? { text: `药剂在你体内结晶成一件遗物：「${RELICS[id].name}」。`, color: '#8fd3ff' } : { text: '药剂化作了 25 枚星币。', color: '#ffd166' }; } ctx.damage(1); return { text: '翻江倒海的腹痛……生命 -1。', color: '#ff8fb1' }; } },
+      { label: '一饮而尽', desc: '随机：回复 2 生命 / 获得普通遗物 / 损失 1 生命', apply: ctx => { const r = Math.random(); if (r < 0.4) { const n = ctx.heal(2); return { text: n > 0 ? `药剂意外地甘甜，生命 +${n}。` : '药剂意外地甘甜，但你的生命已经满了。', color: '#7dffcf' }; } if (r < 0.75) { const id = ctx.relic(['common']); return id ? { text: `药剂在你体内结晶成一件遗物：「${RELICS[id].name}」。`, color: '#8fd3ff' } : { text: '药剂化作了 25 枚星币。', color: '#ffd166' }; } const before = ctx.run.lives; ctx.damage(1); return { text: before > ctx.run.lives ? '翻江倒海的腹痛……生命 -1。' : '翻江倒海的腹痛……你只剩最后一口气，药剂没能再夺走什么。', color: '#ff8fb1' }; } },
       { label: '不碰为妙', desc: '安全离开', apply: () => ({ text: '你明智地绕开了那瓶药剂。', color: '#93a9cc' }) },
+    ],
+  },
+  {
+    icon: '🧳', title: '星尘商队', text: '一队披着星纹斗篷的商人在裂隙边扎营，为首的商人掀开箱盖：「生命核心、护身宝物——当然，都要星币。」',
+    choices: [
+      { label: '购买生命核心', desc: '花费 35 星币，生命上限 +1 并回满生命', apply: ctx => { if (ctx.run.gold < 35) return { text: '你数了数星币，商人的笑容淡了下去：「下次带够了再来。」', color: '#93a9cc' }; ctx.gold(-35); ctx.run.maxLives = Math.min(9, ctx.run.maxLives + 1); ctx.run.lives = ctx.run.maxLives; ctx.heal(0); return { text: `商人递来一枚温热的生命核心：生命上限 +1 并回满（当前 ${ctx.run.lives} 点）。`, color: '#7dffcf' }; } },
+      { label: '护送商队', desc: '获得 45 星币', apply: ctx => { ctx.gold(45); return { text: '你护送商队穿过了一段乱流，商人塞给你 45 枚星币作为谢礼。', color: '#ffd166' }; } },
+      { label: '以血换宝', desc: '失去 1 点生命，获得一件随机普通 / 稀有遗物', apply: ctx => { if (ctx.run.lives <= 1) return { text: '商人看了看你苍白的脸色，摇摇头：「这买卖还是算了。」', color: '#93a9cc' }; ctx.damage(1); const id = ctx.relic(['common', 'common', 'rare']); return id ? { text: `商人取走一缕星辉，递上一件遗物：「${RELICS[id].name}」。`, color: RARITY[RELICS[id].rarity].color } : { text: '商人的宝箱已经空了，他赔给你 25 枚星币。', color: '#ffd166' }; } },
+    ],
+  },
+  {
+    icon: '🔭', title: '观星台', text: '一座废弃的观星台悬在裂隙边缘，星图仪仍在缓慢转动，镜片里映出无数条弹珠的轨迹。',
+    choices: [
+      { label: '观测星轨', desc: '获得 600 分并回复 1 点生命', apply: ctx => { ctx.score(600); const n = ctx.heal(1); return { text: `你在星轨中看清了弹珠的去向，+600 分${n ? '，生命 +1' : ''}。`, color: '#8fd3ff' }; } },
+      { label: '拆解镜片', desc: '获得 30 星币', apply: ctx => { ctx.gold(30); return { text: '你把仍然完好的星图镜片拆下来卖给了商会，+30 星币。', color: '#ffd166' }; } },
+      { label: '纵身跃入星图', desc: '50% 获得一件稀有 / 传说遗物，否则失去 1 点生命', apply: ctx => { if (ctx.run.lives <= 1) return { text: '星图的光芒太过危险，你现在的状态承受不起一次跌落。', color: '#93a9cc' }; if (Math.random() < 0.5) { const id = ctx.relic(['rare', 'rare', 'legendary']); return id ? { text: `星图将一件遗物送到了你手中：「${RELICS[id].name}」。`, color: RARITY[RELICS[id].rarity].color } : { text: '星图化作了 25 枚星币，轻轻落在你掌心。', color: '#ffd166' }; } ctx.damage(1); return { text: '星光骤然熄灭，你从半空跌落——生命 -1。', color: '#ff8fb1' }; } },
     ],
   },
 ];
@@ -364,12 +380,14 @@ export class RogueManager {
     const run = this.run;
     const heal = n => {
       const before = run.lives;
-      run.lives = Math.min(9, run.lives + n);
+      const cap = Math.max(1, run.maxLives || 9);
+      run.lives = Math.min(cap, run.lives + n);
       this.game.lives = run.lives;
       return run.lives - before;
     };
     const gold = n => { run.gold = Math.max(0, run.gold + n); if (n > 0) run.goldEarned += n; };
-    const damage = n => { run.lives = Math.max(0, run.lives - n); this.game.lives = run.lives; return run.lives; };
+    // 事件里的「失去生命」最低留 1 点：生命归零只应发生在战斗掉球
+    const damage = n => { run.lives = Math.max(1, run.lives - n); this.game.lives = run.lives; return run.lives; };
     const score = n => { run.score = Math.max(0, run.score + n); this.game.score = run.score; };
     const relic = rar => {
       const set = Array.isArray(rar) ? rar : [rar];

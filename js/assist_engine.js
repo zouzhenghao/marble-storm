@@ -78,9 +78,39 @@ export function readState(game) {
     relic: relic ? { ...relic } : {},
     affixWind: !!game.affixWind,
     windT: game.windT || 0,
-    powerups: game.powerups.map(p => ({ x: p.x, y: p.y, r: p.r || 15, type: p.type })),
+    powerups: game.powerups.map(p => ({
+      x: p.x, y: p.y, r: p.r || 15, type: p.type,
+      vy: p.vy ?? 70, age: p.age ?? 0, bob: p.bob ?? 0, id: p.id,
+    })),
     bossAi,
   };
+}
+
+/**
+ * 推演一枚下落道具何时落到挡板高度、届时横向位置在哪。
+ * 与 PowerUp.update 同一套运动（加速下落到 160、正弦横移；磁力线圈时向挡板漂移）。
+ * @returns {{t:number, x:number}} t 为剩余秒数（道具在挡板高度或更低时为 0）
+ */
+export function predictPowerup(state, pu, opts = {}) {
+  const dt = 1 / 120;
+  const maxT = opts.maxTime || 6;
+  const r = pu.r || 15;
+  const catchY = state.paddleY - 22 - r + 4; // 进入挡板接取带上沿（留 4px 提前量）
+  let x = pu.x, y = pu.y, vy = pu.vy ?? 70, age = pu.age ?? 0;
+  const bob = pu.bob ?? 0;
+  const magnet = state.rogue && state.relic ? (state.relic.magnet || 0) : 0;
+  const aimX = opts.aimX;
+  let t = 0;
+  if (y >= catchY) return { t: 0, x };
+  while (t < maxT) {
+    t += dt; age += dt;
+    vy = Math.min(160, vy + 90 * dt);
+    y += vy * dt;
+    x += Math.sin(age * 3 + bob) * 20 * dt;
+    if (magnet) x += clamp((aimX ?? x) - x, -1, 1) * 70 * magnet * dt;
+    if (y >= catchY) break;
+  }
+  return { t, x };
 }
 
 /* =========================================================================

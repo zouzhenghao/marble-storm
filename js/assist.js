@@ -11,8 +11,8 @@
  * 隐秘性：界面无任何入口；输入口令（默认 xingyuan）或连点舞台右上角 5 下唤起，
  * 再次输入口令休眠；仅当前页面会话有效，不写入存档。
  */
-import { ASSIST, PHYSICS, RELICS, VIEW } from './config.js';
-import { readState, planLaunch, planFlight, simShot } from './assist_engine.js';
+import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS } from './config.js';
+import { readState, planLaunch, planFlight, simShot, predictPowerup } from './assist_engine.js';
 import { clamp } from './utils.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -38,19 +38,25 @@ export class AssistManager {
     this.showTrail = true;
     this.autoLaser = true;
     this.autoFlow = true;
+    this.autoLaunch = true;
     this.god = false;
 
     this.plan = null;
     this.launchPlan = null;
     this.targetX = null;
+    this.puTarget = null;     // 正在顺路去接的道具 { x, t, type, id }
+    this._tLandRemain = null; this._tLandAt = 0; // 挡板收敛用的剩余到达时间
+    this._pvx = 0;            // 平滑挡板的当前速度
+    this._ghostX = null;      // 幽灵挡板平滑位置
     this._clock = 0; this._sig = ''; this._planAt = -99; this._dwell = 0; this._laserCd = 0;
     this._flowCur = null; this._flowT = 0; this._flowStage = -1;
-    this._buf = ''; this._taps = [];
+    this._buf = ''; this._tapTimes = []; this._holdTimer = null; this._holdFired = false;
     this._domT = 0; this._renderDirty = true; this._prevState = '';
     this._debug = [];          // 测试/调试记录：最近一次规划结果
 
     this.panel = $('#assistPanel');
     this.chip = $('#assistChip');
+    this.hint = $('#assistHint');
     this.stage = $('#stage');
     this._bind();
     this._render();
@@ -58,31 +64,79 @@ export class AssistManager {
 
   /* ---------------- 隐藏触发 ---------------- */
 
+  _hintTitle() {
+    return this.unlocked
+      ? '战术核心已接入 · 点击折叠/展开（H）'
+      : `◈ 战术核心 · 输入口令 ${ASSIST.PASSPHRASE}，或连点 3 下 / 长按此图标`;
+  }
+
+  /** 从键盘事件取一个字母：优先 e.key，其次 e.code（非拉丁布局 / IME），再次 keyCode */
+  _letterOf(e) {
+    const k = e.key;
+    if (typeof k === 'string' && k.length === 1 && /[a-z]/i.test(k)) return k.toLowerCase();
+    const code = e.code || '';
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+    if (/^[a-z]$/i.test(code)) return code.toLowerCase();
+    const kc = e.keyCode || e.which || 0;
+    if (kc >= 65 && kc <= 90) return String.fromCharCode(kc).toLowerCase();
+    return null;
+  }
+
   _bind() {
     window.addEventListener('keydown', e => {
       const tag = (document.activeElement && document.activeElement.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const k = e.key;
-      if (typeof k !== 'string' || k.length !== 1) { this._buf = ''; return; }
+      const k = typeof e.key === 'string' ? e.key : '';
       if (this.unlocked && (k === 'h' || k === 'H') && !e.repeat) {
         this._togglePanel(); e.preventDefault(); this._buf = '';
         return;
       }
-      this._buf = (this._buf + k.toLowerCase()).slice(-24);
-      if (this._buf.endsWith(ASSIST.PASSPHRASE)) { this._buf = ''; this.toggleUnlock(); }
+      // 只处理字母键；Shift / 方向键 / IME 的 Process 等不会打断口令缓冲
+      const ch = this._letterOf(e);
+      if (!ch) return;
+      this._buf = (this._buf + ch).slice(-32);
+      if (this._buf.endsWith(ASSIST.PASSPHRASE)) { this._buf = ''; this._hintTapsReset(); this.toggleUnlock(); }
     });
 
-    // 触屏隐秘入口：舞台右上角 60px 区域内 2.4 秒内连点 5 下
+    // 可见但很淡的 ◈ 提示：连点 3 下（3 秒内）或长按 0.85 秒唤起；解锁后单击折叠/展开
+    const hint = this.hint;
+    if (hint) {
+      hint.title = this._hintTitle();
+      hint.addEventListener('pointerdown', e => {
+        e.preventDefault(); e.stopPropagation();
+        this._holdFired = false;
+        clearTimeout(this._holdTimer);
+        this._holdTimer = setTimeout(() => {
+          this._holdFired = true;
+          hint.classList.remove('charging');
+          if (!this.unlocked) { this._hintTapsReset(); this.toggleUnlock(true); }
+        }, ASSIST.HOLD_MS);
+        if (!this.unlocked) hint.classList.add('charging');
+      });
+      const up = e => {
+        if (e) { e.preventDefault(); e.stopPropagation(); }
+        clearTimeout(this._holdTimer); this._holdTimer = null;
+        hint.classList.remove('charging');
+        if (this._holdFired) { this._holdFired = false; return; }
+        if (this.unlocked) this._togglePanel();
+        else this._hintTap();
+      };
+      hint.addEventListener('pointerup', up);
+      hint.addEventListener('pointercancel', () => { clearTimeout(this._holdTimer); this._holdTimer = null; this._holdFired = false; hint.classList.remove('charging'); });
+      hint.addEventListener('pointerleave', () => { clearTimeout(this._holdTimer); this._holdTimer = null; hint.classList.remove('charging'); });
+      hint.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); this.unlocked ? this._togglePanel() : this.toggleUnlock(true); } });
+    }
+
+    // 兼容旧手势：舞台右上角 72px 区域内连点 3 下同样唤起
     this.stage?.addEventListener('pointerdown', e => {
+      if (e.target && e.target.closest && e.target.closest('#assistHint, #assistPanel, #assistChip')) return;
       const r = this.stage.getBoundingClientRect();
       const inZone = (r.right - e.clientX) <= ASSIST.TAP_ZONE && (e.clientY - r.top) <= ASSIST.TAP_ZONE
         && e.clientX >= r.left && e.clientY >= r.top;
-      if (!inZone) { this._taps.length = 0; return; }
-      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      this._taps.push(now);
-      this._taps = this._taps.filter(t => now - t <= ASSIST.TAP_WINDOW_MS);
-      if (this._taps.length >= ASSIST.TAP_COUNT) { this._taps.length = 0; this.toggleUnlock(); }
+      if (!inZone) { this._hintTapsReset(); return; }
+      if (this.unlocked) return;
+      this._hintTap();
     });
 
     this.panel?.addEventListener('click', e => {
@@ -94,10 +148,30 @@ export class AssistManager {
     this.chip?.addEventListener('click', e => { e.stopPropagation(); this._togglePanel(); });
   }
 
-  toggleUnlock() {
-    this.unlocked = !this.unlocked;
-    this._sig = ''; this.plan = null; this.launchPlan = null; this.targetX = null; this._dwell = 0;
+  _hintTapsReset() { this._tapTimes.length = 0; }
+
+  /** 记一次提示点击；达到次数阈值（默认 3 次 / 3 秒）即解锁 */
+  _hintTap() {
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    this._tapTimes.push(now);
+    this._tapTimes = this._tapTimes.filter(t => now - t <= ASSIST.TAP_WINDOW_MS);
+    if (this.hint) {
+      this.hint.classList.remove('tap'); void this.hint.offsetWidth; this.hint.classList.add('tap');
+    }
+    if (this._tapTimes.length >= ASSIST.TAP_COUNT) {
+      this._hintTapsReset();
+      this.toggleUnlock(true);
+    }
+  }
+
+  toggleUnlock(force = false) {
+    if (force && this.unlocked) return;
+    this.unlocked = force ? true : !this.unlocked;
+    this._sig = ''; this.plan = null; this.launchPlan = null; this.targetX = null; this.puTarget = null;
+    this._dwell = 0; this._pvx = 0; this._ghostX = null;
     this._flowCur = null; this._flowStage = -1;
+    clearTimeout(this._holdTimer); this._holdTimer = null;
+    this.hint?.classList.remove('charging');
     if (this.unlocked) {
       this.panelOpen = true;
       this.mode = 'auto';
@@ -109,6 +183,8 @@ export class AssistManager {
       this.audio?.play('ui');
       this.ui?.toast('战术核心已休眠', '#93a9cc', 1600);
     }
+    this.hint?.classList.toggle('live', this.unlocked);
+    if (this.hint) this.hint.title = this._hintTitle();
     this._renderDirty = true;
     this._syncDom(0);
   }
@@ -127,8 +203,8 @@ export class AssistManager {
       case 'collapse': this.panelOpen = false; break;
       case 'mode':
         this.mode = val;
-        if (val === 'observe') this.targetX = null;
-        this._sig = ''; this.plan = null; this.launchPlan = null;
+        if (val === 'observe') { this.targetX = null; this.puTarget = null; this._pvx = 0; }
+        this._sig = ''; this.plan = null; this.launchPlan = null; this._ghostX = null;
         break;
       case 'strategy':
         this.strategy = val; this._sig = ''; this.plan = null; this.launchPlan = null; break;
@@ -136,6 +212,7 @@ export class AssistManager {
         this.depth = clamp(Number(val) || 1, 1, 3); this._sig = ''; this.plan = null; this.launchPlan = null; break;
       case 'showTrail': this.showTrail = !this.showTrail; break;
       case 'autoLaser': this.autoLaser = !this.autoLaser; break;
+      case 'autoLaunch': this.autoLaunch = !this.autoLaunch; this._dwell = 0; break;
       case 'autoFlow': this.autoFlow = !this.autoFlow; this._flowCur = null; this._flowStage = -1; break;
       case 'god':
         this.god = !this.god;
@@ -157,14 +234,20 @@ export class AssistManager {
     const g = this.game;
     if (g.state !== this._prevState) { this._prevState = g.state; this._renderDirty = true; }
     if (!this.unlocked) {
-      if (this.plan || this.targetX != null) { this.plan = null; this.launchPlan = null; this.targetX = null; }
+      if (this.plan || this.targetX != null || this.puTarget) { this.plan = null; this.launchPlan = null; this.targetX = null; this.puTarget = null; }
       return;
     }
     if (g.state !== 'playing') {
-      this.targetX = null; this.plan = null; this.launchPlan = null; this._sig = ''; this._dwell = 0; this._planAt = -99;
+      this.targetX = null; this.plan = null; this.launchPlan = null; this.puTarget = null; this._sig = ''; this._dwell = 0; this._planAt = -99;
+      this._pvx = 0; this._ghostX = null;
     }
     if (this.mode === 'auto' && this.autoFlow) this._autoFlow(dtReal);
     else { this._flowCur = null; this._flowStage = -1; }
+    // 幽灵挡板位置平滑跟随方案目标（避免方案切换时跳动）
+    const wantGhost = (g.state === 'playing' && this.mode !== 'observe' && this.plan && this.plan.paddleX != null) ? this.plan.paddleX : null;
+    if (wantGhost == null) this._ghostX = null;
+    else if (this._ghostX == null || Math.abs(wantGhost - this._ghostX) > 160) this._ghostX = wantGhost;
+    else this._ghostX += (wantGhost - this._ghostX) * Math.min(1, dtReal * 14);
     this._syncDom(dtReal);
   }
 
@@ -294,10 +377,15 @@ export class AssistManager {
       <div class="as-seg">${m('observe', '预判')}${m('paddle', '自动板')}${m('auto', '全自动')}</div>
       <div class="as-row"><span class="as-lb">策略</span><div class="as-chips">${s('smart')}${s('clear')}${s('score')}${s('combo')}</div></div>
       <div class="as-row"><span class="as-lb">前瞻</span><div class="as-chips">${d(1)}${d(2)}${d(3)}</div></div>
-      <div class="as-row"><span class="as-lb">开关</span><div class="as-chips">${t('showTrail', '轨迹')}${t('autoLaser', '开火')}${t('autoFlow', '过场')}${t('god', '无敌')}</div></div>
+      <div class="as-row"><span class="as-lb">开关</span><div class="as-chips">${t('showTrail', '轨迹')}${t('autoLaunch', '发射')}${t('autoLaser', '开火')}${t('autoFlow', '过场')}${t('god', '无敌')}</div></div>
       <div class="as-plan" id="asPlan">—</div>
       <div class="as-row"><span class="as-lb">快捷</span><div class="as-chips"><button class="as-b" data-as="heal">♥+1</button>${rogue ? '<button class="as-b" data-as="coins">🪙+100</button>' : ''}<button class="as-b danger" data-as="clear">✸清屏</button></div></div>
-      <div class="as-foot">H 折叠 · 输口令可休眠 · 仅本次会话</div>`;
+      <div class="as-foot">口令 ${ASSIST.PASSPHRASE} · H 折叠 · 仅本次会话</div>`;
+  }
+
+  _pickText() {
+    const pt = this.puTarget;
+    return pt && POWERUPS[pt.type] ? ` · 顺手捡${POWERUPS[pt.type].icon}` : '';
   }
 
   _statusText() {
@@ -305,21 +393,23 @@ export class AssistManager {
     if (g.state !== 'playing') return '待机';
     const plan = this.plan;
     if (!plan) return '推演中…';
-    const modeTag = { observe: '预判', paddle: '自动板', auto: '全自动' }[this.mode] || '';
+    const pick = this._pickText();
     if (plan.kind === 'launch') {
       const s = plan.summary;
       let t = `发射位 x=${Math.round(plan.paddleX)} · 预估击碎 ${s.now.kills} 块 · +${s.now.score} 分`;
       if (s.planned > 0) t += ` · 再推 ${s.planned} 杆共 +${s.total.score}`;
       if (s.total.cleared) t = '✦ 可清场 · ' + t;
-      return t;
+      return t + pick;
     }
     if (plan.flightOnly) return '弹道推演中 · 本击即将清场/超时';
     if (!plan.summary || plan.paddleX == null) return '飞行中 · 推演轨迹已更新';
     const s = plan.summary;
+    const flying = g.balls.reduce((n, b) => n + (b.alive && !b.stuck ? 1 : 0), 0);
     let t = `落点 x=${Math.round(plan.flight.landing.x)} → 挡板 x=${Math.round(plan.paddleX)} · 预估击碎 ${s.now.kills} 块 · +${s.now.score} 分`;
+    if (flying > 1) t += ` · ${flying} 球`;
     if (s.planned > 1) t += ` · 推演 ${s.planned} 杆共 +${s.total.score}`;
     if (s.now.cleared) t = '✦ 可清场 · ' + t;
-    return t;
+    return t + pick;
   }
 
   _syncDom(dt) {
@@ -351,23 +441,64 @@ export class AssistManager {
 
   /* ---------------- 每帧控制（由 Game.update 调用） ---------------- */
 
-  /** 自动挡板：以作弊级速度把挡板放到推演好的位置（paddle.vx 置 0，使实际反弹角与推演一致） */
+  /**
+   * 自动挡板：平滑阻尼运动到目标位（加速度受限、按剩余时间收敛），
+   * 到位后把 paddle.vx 置 0，使真实反弹角与推演（挡板静止）一致。
+   */
   drivePaddle(dt) {
-    if (!this.unlocked || this.mode === 'observe' || this.targetX == null) return;
-    const g = this.game;
-    if (g.state !== 'playing' || dt <= 0) return;
-    const p = g.paddle;
+    const g = this.game, p = g.paddle;
+    if (!this.unlocked || this.mode === 'observe' || g.state !== 'playing' || this.targetX == null || dt <= 0) {
+      this._pvx = 0;
+      return;
+    }
     const minX = p.w / 2 + PHYSICS.WALL_LEFT, maxX = PHYSICS.WALL_RIGHT - p.w / 2;
     const tx = clamp(this.targetX, minX, maxX);
-    const dx = tx - p.x;
-    const speed = 3600;
-    if (Math.abs(dx) <= speed * dt) p.x = tx;
-    else p.x = clamp(p.x + Math.sign(dx) * speed * dt, minX, maxX);
+    const dist = tx - p.x;
+    // 预计剩余时间：去捡道具用道具落地时间，接球用球到挡板的剩余时间，空闲时 0.34s
+    let timeLeft = 0.34;
+    if (this._tLandRemain != null) timeLeft = Math.max(0.05, this._tLandRemain - (this._clock - (this._tLandAt || 0)));
+    if (Math.abs(dist) < 0.3 && Math.abs(this._pvx) < 24) {
+      p.x = tx; this._pvx = 0;
+    } else {
+      const tl = clamp(timeLeft, 0.06, 0.9);
+      const rate = 5.2 / tl;                       // 约在 tl 内收敛到 0.5% 残差
+      const desiredV = clamp(dist * rate, -3500, 3500);
+      const accel = 14000;                         // 加速度上限：起步 / 换向更顺滑
+      this._pvx += clamp(desiredV - this._pvx, -accel * dt, accel * dt);
+      let nx = p.x + this._pvx * dt;
+      // 只在本帧真的越过目标时贴到目标（此时越界量很小）；p.x - tx 与 nx - tx 异号即越过
+      if ((nx - tx) * dist > 0) { nx = tx; this._pvx = 0; }
+      p.x = clamp(nx, minX, maxX);
+    }
     p.vx = 0;
     p.targetX = p.x;
   }
 
-  /** 物理步进前：更新推演方案、自动发射、自动开火 */
+  /** 顺路捡道具：挑一个追得上、且捡完来得及回到球落点再被接住的道具 */
+  _pickPowerup(g, state, busyUntil, busyX, horizon = 3) {
+    if (!g.powerups || !g.powerups.length) return null;
+    const p = g.paddle;
+    const half = p.w / 2;
+    const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
+    const worth = { extraLife: 7, multi: 4.6, laser: 4.2, double: 3.8, expand: 3.4, fire: 3.2, slow: 3.2 };
+    let best = null;
+    for (const pu of g.powerups) {
+      if (!pu.alive || pu.y > state.paddleY + 24) continue;
+      const pr = predictPowerup(state, pu, { aimX: p.x });
+      if (pr.t > horizon) continue;
+      const cx = clamp(pr.x, padMin, padMax);
+      if (pr.t > 0.05 && Math.abs(cx - p.x) > 2300 * pr.t) continue; // 追不上
+      if (busyUntil != null && busyX != null) {
+        const back = Math.abs(busyX - cx) / 1750 + 0.12;             // 回位时间 + 余量
+        if (pr.t + back > busyUntil) continue;
+      }
+      const val = (worth[pu.type] ?? 3) - pr.t * 0.35;
+      if (!best || val > best.val) best = { x: cx, t: pr.t, type: pu.type, id: pu.id, val };
+    }
+    return best ? { x: best.x, t: best.t, type: best.type, id: best.id } : null;
+  }
+
+  /** 物理步进前：更新推演方案、自动发射、自动开火、自动捡道具 */
   control(dt) {
     const g = this.game;
     if (!this.unlocked || g.state !== 'playing') return;
@@ -377,6 +508,7 @@ export class AssistManager {
       if (b.stuck) stuck.push(b); else flying.push(b);
     }
     const want = this.mode !== 'observe';
+    this._tLandRemain = null;
 
     /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
     if (stuck.length && !flying.length) {
@@ -392,8 +524,13 @@ export class AssistManager {
         if (this._debug.length > 40) this._debug.shift();
       }
       this.plan = this.launchPlan;
-      this.targetX = want ? this.launchPlan.paddleX : null;
-      if (this.mode === 'auto' && this.targetX != null) {
+      // 发射前先顺手接住快要落下的道具（接完挡板会自动回到发射位）
+      let pick = null;
+      if (want && g.powerups.length) pick = this._pickPowerup(g, readState(g), null, null, 1.5);
+      this.puTarget = pick;
+      this.targetX = want ? (pick ? pick.x : this.launchPlan.paddleX) : null;
+      if (pick) { this._tLandRemain = pick.t; this._tLandAt = this._clock; }
+      if (this.mode === 'auto' && this.autoLaunch && this.targetX != null && !pick) {
         if (Math.abs(g.paddle.x - this.targetX) < 1.0) this._dwell += dt; else this._dwell = 0;
         if (this._dwell >= 0.16) { this._dwell = 0; this.launchPlan = null; g.action(); }
       } else this._dwell = 0;
@@ -424,7 +561,7 @@ export class AssistManager {
           this.plan = { kind: 'flight', flightOnly: true, flight: { path: others[0]?.path || [], end: others[0]?.end || 'timeout', landing: null }, others, paddleX: null, summary: null, primaryId: flying[0].id, value: 0 };
           this._sig = baseSig; this._planAt = this._clock;
         }
-        this.targetX = null;
+        this.targetX = null; this.puTarget = null;
         this._autoLaserStep(g, dt, false);
         return;
       }
@@ -467,10 +604,10 @@ export class AssistManager {
         // 非近身修正时：若上一方案明显更优且落点接近，保持原方案避免挡板来回抖动
         const keepOld = !local && cur && cur.kind === 'flight' && !cur.flightOnly
           && cur.sigBase === baseSig && cur.primaryId === primary.ball.id
-          && cur.planValue && fp.value < cur.planValue * 0.985
+          && cur.planValue && fp.value < cur.planValue * 0.975
           && cur.flight && cur.flight.landing && fp.flight && fp.flight.landing
           && Math.abs(cur.flight.landing.t - fp.flight.landing.t) < 0.2
-          && cur.paddleX != null && fp.paddleX != null && Math.abs(cur.paddleX - fp.paddleX) < 55;
+          && cur.paddleX != null && fp.paddleX != null && Math.abs(cur.paddleX - fp.paddleX) < 70;
         if (!keepOld) {
           fp.planValue = fp.value;
           this.plan = fp;
@@ -481,7 +618,19 @@ export class AssistManager {
         this._planAt = this._clock;
       }
 
-      this.targetX = (want && this.plan && this.plan.kind === 'flight' && !this.plan.flightOnly) ? (this.plan.paddleX ?? null) : null;
+      // 平顺挡板用：最新的球落点剩余时间
+      this._tLandRemain = primary.res.landing.t; this._tLandAt = this._clock;
+
+      // 自动捡道具：只在「捡完还来得及回球落点」时离开接球位
+      let pick = null;
+      const cp = this.plan;
+      if (want && g.powerups.length && cp && cp.kind === 'flight' && !cp.flightOnly && cp.paddleX != null) {
+        pick = this._pickPowerup(g, state, primary.res.landing.t, cp.paddleX, 3.0);
+      }
+      this.puTarget = pick;
+      if (pick) { this._tLandRemain = pick.t; this._tLandAt = this._clock; }
+      const ballX = (cp && cp.kind === 'flight' && !cp.flightOnly) ? (cp.paddleX ?? null) : null;
+      this.targetX = want ? (pick ? pick.x : ballX) : null;
       this._autoLaserStep(g, dt, true);
     }
   }
@@ -573,7 +722,7 @@ export class AssistManager {
           ctx.restore();
         }
       }
-      drawGhost(plan.paddleX, null, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+      drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, null, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
     } else if (plan.flightOnly) {
       strokePath(plan.flight?.path, 'rgba(143,211,255,.85)', 1.8, [5, 5], -time * 30, 6);
       for (const o of plan.others || []) strokePath(o.path, 'rgba(143,211,255,.5)', 1.3, [4, 5], -time * 26, 0);
@@ -590,7 +739,32 @@ export class AssistManager {
           ctx.restore();
         }
       }
-      if (plan.paddleX != null) drawGhost(plan.paddleX, plan.flight && plan.flight.landing, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+      if (plan.paddleX != null) drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, plan.flight && plan.flight.landing, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+    }
+
+    // 顺路捡道具：目标道具脉冲环 + 下落到挡板的拦截虚线 + 拦截点标记
+    if (this.puTarget && this.mode !== 'observe') {
+      const pt = this.puTarget;
+      const pu = g.powerups.find(q => q.id === pt.id || (Math.abs(q.x - pt.x) < 1 && Math.abs(q.y - (pt.y || -999)) < 1));
+      const py = g.paddle.y;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(125,255,207,.8)'; ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 4]); ctx.lineDashOffset = -time * 22;
+      ctx.beginPath(); ctx.roundRect(pt.x - 17, py - g.paddle.h / 2 - 1, 34, g.paddle.h + 2, 5); ctx.stroke();
+      ctx.setLineDash([]);
+      if (pu) {
+        const pr = 17 + Math.sin(time * 9) * 2.5;
+        ctx.strokeStyle = '#7dffcf'; ctx.lineWidth = 2; ctx.shadowColor = '#7dffcf'; ctx.shadowBlur = 12;
+        ctx.beginPath(); ctx.arc(pu.x, pu.y, pr, 0, Math.PI * 2); ctx.stroke();
+        ctx.shadowBlur = 0; ctx.setLineDash([3, 5]); ctx.lineDashOffset = -time * 30;
+        ctx.strokeStyle = 'rgba(125,255,207,.5)'; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(pu.x, pu.y + pr); ctx.lineTo(pt.x, py - g.paddle.h / 2 - 6); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#c8fff0'; ctx.font = 'bold 10px "Segoe UI","PingFang SC",system-ui,sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText(`顺手捡 ${POWERUPS[pt.type]?.name || '道具'}`, pu.x, pu.y - pr - 4);
+      }
+      ctx.restore();
     }
 
     // 方案摘要条

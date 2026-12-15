@@ -67,7 +67,7 @@ export class Ball {
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath(); ctx.arc(this.x - this.r * 0.32, this.y - this.r * 0.34, this.r * 0.22, 0, TAU); ctx.fill();
     // 引导气流提示：飞行过久时在球下方显示向下箭头
-    if (this.flightAge > 9) {
+    if (this.flightAge > PHYSICS.STALL_TIME) {
       ctx.save();
       ctx.globalAlpha = 0.55 + 0.35 * Math.sin(this.flightAge * 8);
       ctx.fillStyle = '#8fd3ff'; ctx.shadowColor = '#38a8ff'; ctx.shadowBlur = 8;

@@ -558,6 +558,7 @@ export class Game {
     this._unlock('first_break');
     if (ball && ball.combo === 5) this._unlock('combo5');
     if (ball && ball.combo >= 10) this._unlock('combo10');
+    if (ball && ball.combo >= 15) this._unlock('combo15');
 
     if (this.mode === 'rogue') {
       const g = this._gainGold(br);
@@ -726,15 +727,24 @@ export class Game {
       case 'expand': { const d = dur(18); this.expandUntil = this.time + d; this.on.toast?.(`↔ 挡板加宽 ${d} 秒`, def.color); break; }
       case 'laser': { const d = dur(16); this.laserUntil = this.time + d; this.on.toast?.(`⚡ 激光炮启动！点击发射（${d} 秒）`, def.color); break; }
       case 'multi': {
-        const src = this.balls.find(b => !b.stuck) || this.balls[0];
+        const src = this.balls.find(b => !b.stuck && b.alive) || this.balls.find(b => b.alive) || this.balls[0];
         if (src) {
-          const s = this.ballSpeed;
-          const a = Math.atan2(src.vx, -src.vy);
-          for (const d of [-0.28, 0.28]) {
-            const nb = new Ball(src.x, src.y, 0, 0, src.type, src.r);
-            nb.stuck = false;
-            nb.vx = Math.sin(a + d) * s; nb.vy = -Math.cos(a + d) * s;
-            this.balls.push(nb);
+          if (src.stuck) {
+            // 吸附阶段拾取：变成待发射的多颗弹珠，随挡板排开、一起发射
+            for (const d of [-1, 1]) {
+              const nb = new Ball(src.x, src.y, 0, 0, src.type, src.r);
+              nb.stuck = true;
+              this.balls.push(nb);
+            }
+          } else {
+            const s = this.ballSpeed;
+            const a = Math.atan2(src.vx, -src.vy);
+            for (const d of [-0.28, 0.28]) {
+              const nb = new Ball(src.x, src.y, 0, 0, src.type, src.r);
+              nb.stuck = false;
+              nb.vx = Math.sin(a + d) * s; nb.vy = -Math.cos(a + d) * s;
+              this.balls.push(nb);
+            }
           }
         }
         this.on.toast?.('●●● 多重弹！', def.color); break;
@@ -753,7 +763,8 @@ export class Game {
   _rogueHeal(n) {
     const run = this.rogue && this.rogue.run;
     if (run) {
-      run.lives = Math.min(9, run.lives + n);
+      const cap = Math.max(1, run.maxLives || 9);
+      run.lives = Math.min(cap, run.lives + n);
       this.lives = run.lives;
     } else {
       this.lives = Math.min(Math.max(1, this.livesPerLevel), this.lives + n);
@@ -867,6 +878,7 @@ export class Game {
     this.fx.burst(VIEW.W / 2, 300, '#ffd166', 40, { speed: 300, life: 1.1 });
     this._unlock('clear1');
     if (this.levelIndex >= 4) this._unlock('clear5');
+    if (this.levelIndex >= 7) this._unlock('clear8');
     if (this.levelIndex >= LEVELS.length - 1) this._unlock('clearAll');
     if (this.lostThisLevel === 0) this._unlock('perfect');
     if (this.save.data.totalStars >= 60) this._unlock('rich');
@@ -1004,14 +1016,16 @@ export class Game {
 
   assistHeal() {
     if (this.state !== 'playing') return 0;
+    const before = this.lives;
     if (this.mode === 'rogue') this._rogueHeal(1);
     else { this.lives = Math.min(9, this.lives + 1); if (this.lives > this.livesPerLevel) this.livesPerLevel = this.lives; }
+    const gained = this.lives > before;
     this.audio.play('powerup');
-    this.fx.text(this.paddle.x, this.paddle.y - 56, '♥ 生命 +1', { color: '#7dffcf', size: 15 });
+    this.fx.text(this.paddle.x, this.paddle.y - 56, gained ? '♥ 生命 +1' : '♥ 生命已满', { color: '#7dffcf', size: 15 });
     this.fx.ring(this.paddle.x, this.paddle.y - 20, '#7dffcf', { maxR: 70, width: 3 });
     this.save.save();
     this.emitHud();
-    return 1;
+    return gained ? 1 : 0;
   }
 
   assistGold(n = 100) {
