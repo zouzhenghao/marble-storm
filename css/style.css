@@ -3,6 +3,7 @@
   --bg:#070d1e; --panel:rgba(14,24,52,.94); --panel2:rgba(20,34,68,.9);
   --line:rgba(120,170,255,.22); --txt:#e8f1ff; --sub:#93a9cc;
   --accent:#4aa8ff; --gold:#ffd166; --green:#2ee6a8; --pink:#ff6b9d; --red:#ff5e6c;
+  --common:#8fd3ff; --rare:#c9a3ff; --legend:#ffd166;
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:radial-gradient(circle at 50% 0%,#132347,#070d1e 70%);font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--txt)}
@@ -154,3 +155,98 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
   .stat-strip div{padding:5px 10px}.stat-strip b{font-size:16px}
   .btn{padding:9px 14px;font-size:13px}
 }
+
+/* =========================================================================
+ * 裂隙远征（Rogue）与新增组件
+ * ========================================================================= */
+.btn-rogue{background:linear-gradient(135deg,#7b2fff,#ff5e8b);border-color:#c9a3ff;box-shadow:0 6px 22px rgba(160,80,255,.45);color:#fff}
+.btn-rogue:hover:not(:disabled){box-shadow:0 0 22px rgba(201,163,255,.65)}
+.buff-curse{color:#ffb347;border-style:dashed}
+.buff-shield{color:#7fd3ff}
+
+/* 远征顶部状态条与遗物条 */
+.run-strip{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.run-strip span{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:4px 10px;font-size:11px;color:var(--sub)}
+.run-strip b{color:var(--txt);font-variant-numeric:tabular-nums}
+.relic-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;max-width:100%}
+.relic-chip{position:relative;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:16px;line-height:1;background:rgba(10,20,44,.9);border:1px solid var(--rc,var(--line));box-shadow:0 0 10px -3px var(--rc,#4aa8ff)}
+.relic-chip i{position:absolute;right:-5px;bottom:-5px;font-style:normal;font-size:9px;font-weight:900;background:#0c1732;border:1px solid var(--rc);color:var(--rc);border-radius:8px;padding:0 4px;line-height:13px}
+.rogue-rules{font-size:12px;color:#b9c9e2;line-height:1.7;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;max-width:370px;margin:0 auto;text-align:center}
+
+/* HUD：遗物条 + 首领血条（位于顶部标题与砖块区之间的空白带） */
+#hudRelics{position:absolute;top:50px;left:50%;transform:translateX(-50%);display:flex;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:4px;max-width:94%;pointer-events:none;z-index:4}
+#hudRelics .relic-chip{width:22px;height:22px;font-size:12px;border-radius:7px}
+#hudRelics .relic-chip i{font-size:8px;line-height:11px;right:-4px;bottom:-4px}
+.relic-more{font-size:10px;font-weight:800;color:var(--sub);align-self:center;padding-left:2px}
+#hudBoss{position:absolute;top:80px;left:50%;transform:translateX(-50%);width:min(72%,330px);background:rgba(10,14,32,.9);border:1px solid rgba(255,120,140,.45);border-radius:11px;padding:4px 10px 6px;display:none;pointer-events:none;z-index:5}
+#hudBoss .boss-name{display:flex;justify-content:space-between;gap:8px;font-size:10px;font-weight:800;color:#ffb3c0;margin-bottom:3px;line-height:1.2}
+#hudBoss .boss-name small{font-weight:700;color:#ffd6dd;font-variant-numeric:tabular-nums;white-space:nowrap}
+.boss-bar{height:6px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
+.boss-bar i{display:block;height:100%;width:100%;border-radius:6px;background:linear-gradient(90deg,#ff5e8b,#ffd166);transition:width .15s}
+#hudBoss.enraged{border-color:#ff2e4c;animation:pulseBoss 1s infinite alternate}
+#hudBoss.enraged .boss-bar i{background:linear-gradient(90deg,#ff2e4c,#ff9f43)}
+@keyframes pulseBoss{from{box-shadow:0 0 8px rgba(255,46,76,.35)}to{box-shadow:0 0 22px rgba(255,46,76,.7)}}
+
+/* 遗物奖励卡 */
+.reward-screen{gap:10px}
+.card-grid{display:flex;flex-direction:column;gap:10px}
+.relic-card{display:flex;align-items:center;gap:12px;text-align:left;width:100%;background:var(--panel);border:1.5px solid rgba(143,211,255,.35);border-radius:14px;padding:12px 13px;color:var(--txt);cursor:pointer;transition:transform .15s,box-shadow .2s}
+.relic-card:hover{transform:translateY(-2px)}
+.relic-card.r-common:hover{box-shadow:0 0 20px rgba(143,211,255,.35)}
+.relic-card.r-rare{border-color:rgba(201,163,255,.55)}
+.relic-card.r-rare:hover{box-shadow:0 0 22px rgba(201,163,255,.45)}
+.relic-card.r-legendary{border-color:rgba(255,209,102,.65);background:linear-gradient(100deg,rgba(46,36,10,.9),var(--panel))}
+.relic-card.r-legendary:hover{box-shadow:0 0 24px rgba(255,209,102,.5)}
+.r-ico{font-size:26px;width:46px;height:46px;flex:none;display:grid;place-items:center;border-radius:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1)}
+.r-body{flex:1;min-width:0}
+.r-body b{font-size:15px}
+.r-body b em{font-style:normal;font-size:10px;color:var(--gold);margin-left:4px;font-weight:400}
+.r-rar{font-size:10px;letter-spacing:1px}
+.r-common .r-rar{color:var(--common)}.r-rare .r-rar{color:var(--rare)}.r-legendary .r-rar{color:var(--legend)}
+.r-body p{font-size:11.5px;color:#b9c9e2;line-height:1.55;margin-top:4px}
+.r-pick{font-size:11px;color:var(--sub);white-space:nowrap}
+
+/* 路线：15 层轨道 + 节点卡 */
+.floor-track{display:flex;flex-wrap:wrap;gap:4px;justify-content:center}
+.ft-dot{width:25px;height:25px;border-radius:8px;display:grid;place-items:center;font-size:10px;font-weight:800;background:rgba(12,22,48,.9);border:1px solid var(--line);color:var(--sub)}
+.ft-dot.done{background:rgba(46,230,168,.16);border-color:rgba(46,230,168,.5);color:var(--green)}
+.ft-dot.now{background:linear-gradient(135deg,#3a8bff,#6a5cff);border-color:#7fd3ff;color:#fff;box-shadow:0 0 12px rgba(74,168,255,.6)}
+.ft-dot.boss{border-color:rgba(255,209,102,.55);color:var(--gold)}
+.ft-dot.now.boss{background:linear-gradient(135deg,#ff9f43,#ff4d6d);border-color:#ffd166;color:#fff}
+.node-card{display:flex;align-items:center;gap:12px;text-align:left;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 13px;color:var(--txt);cursor:pointer;transition:transform .15s,box-shadow .2s}
+.node-card:hover{transform:translateY(-2px);box-shadow:0 0 18px rgba(74,168,255,.3)}
+.node-ico{width:46px;height:46px;flex:none;display:grid;place-items:center;font-size:24px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}
+.node-body{flex:1;min-width:0}
+.node-body b{font-size:15px}
+.node-body b small{font-weight:400;color:var(--sub);font-size:11px}
+.node-body p{font-size:11.5px;color:#b9c9e2;line-height:1.5;margin-top:3px}
+.node-risk{font-size:10px;color:var(--sub);border:1px solid var(--line);border-radius:12px;padding:2px 8px;white-space:nowrap}
+.node-elite{border-color:rgba(255,143,177,.45)}
+.node-elite .node-ico{color:#ff8fb1}
+.node-boss{border-color:rgba(255,209,102,.6);background:linear-gradient(100deg,rgba(50,22,14,.9),var(--panel))}
+.node-affixes{display:flex;flex-direction:column;gap:3px;margin-top:5px}
+.affix-tag{font-size:10.5px;line-height:1.4}
+
+/* 事件与营火 */
+.event-card{background:linear-gradient(160deg,rgba(30,44,86,.95),rgba(14,24,52,.95));border:1px solid var(--line);border-radius:14px;padding:16px;text-align:center;font-size:13px;line-height:1.8;color:#d4e2f8}
+.event-result{background:rgba(10,20,44,.9);border:1.5px solid;border-radius:14px;padding:14px;text-align:center}
+.event-result b{display:block;font-size:12px;color:var(--sub);margin-bottom:4px}
+.event-result p{font-size:13px;line-height:1.7}
+.event-choices{display:flex;flex-direction:column;gap:9px}
+.event-choice{display:flex;flex-direction:column;gap:3px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--txt);cursor:pointer;transition:.15s}
+.event-choice:hover{border-color:var(--accent);box-shadow:0 0 14px rgba(74,168,255,.25);transform:translateX(3px)}
+.event-choice b{font-size:14px}
+.event-choice small{font-size:11px;color:var(--sub)}
+
+/* 商店 / 图鉴 / 结算细节 */
+.shop-item.sold{opacity:.45}
+.shop-item.r-rare{border-color:rgba(201,163,255,.4)}
+.shop-item.r-legendary{border-color:rgba(255,209,102,.5);background:linear-gradient(100deg,rgba(40,32,12,.85),var(--panel))}
+.new-record{display:inline-block;margin-left:8px;font-size:11px;color:var(--gold);background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.5);border-radius:10px;padding:1px 8px;vertical-align:middle}
+.codex-group{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.codex-group h3{font-size:12px;letter-spacing:1px;margin:6px 2px 2px}
+.codex-item{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 11px}
+.codex-item .codex-ico{font-size:20px;width:30px;text-align:center}
+.codex-item b{font-size:13px}
+.codex-item small{display:block;font-size:10.5px;color:var(--sub);line-height:1.45;margin-top:1px}
+.codex-item.unseen{opacity:.5}

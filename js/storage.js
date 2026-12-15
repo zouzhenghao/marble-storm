@@ -1,8 +1,8 @@
-/** storage.js — 本地存档：进度、升级、成就、排行榜 */
-import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS } from './config.js';
+/** storage.js — 本地存档：进度、升级、成就、排行榜 + 裂隙远征（星尘/天赋/图鉴/远征榜） */
+import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS, META_UPGRADES } from './config.js';
 
 const DEFAULT = {
-  version: 2,
+  version: 3,
   unlockedLevel: 0,          // 已解锁到第几关（索引）
   totalStars: 0,             // 累计获得的星（货币 + 统计）
   spentStars: 0,
@@ -13,20 +13,39 @@ const DEFAULT = {
   collectedPowerups: 0,
   totalBallsFired: 0,
   settings: { sound: true, music: true, shake: true },
-  leaderboard: [],           // [{name, score, level, date}]
+  leaderboard: [],           // 经典模式 [{name, score, level, date}]
   playerName: '弹珠侠',
   lastPlayed: Date.now(),
+
+  // ── 裂隙远征（Rogue）──
+  dust: 0,                   // 可用星尘
+  dustTotal: 0,              // 累计获得星尘
+  meta: Object.fromEntries(Object.keys(META_UPGRADES).map(k => [k, 0])),
+  relicsSeen: {},            // relicId -> timestamp（图鉴）
+  rogueBest: { bestScore: 0, bestFloor: 0, wins: 0, runs: 0 },
+  rogueLeaderboard: [],      // [{name, score, floor, victory, date}]
 };
 
 function deepMerge(base, patch) {
   const out = { ...base };
   for (const k of Object.keys(patch || {})) {
-    if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) && base[k] && typeof base[k] === 'object') {
+    if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) {
       out[k] = deepMerge(base[k], patch[k]);
     } else out[k] = patch[k];
   }
   return out;
 }
+
+const fresh = () => ({
+  ...DEFAULT,
+  upgrades: { ...DEFAULT.upgrades },
+  settings: { ...DEFAULT.settings },
+  meta: { ...DEFAULT.meta },
+  relicsSeen: {},
+  rogueBest: { ...DEFAULT.rogueBest },
+  leaderboard: [],
+  rogueLeaderboard: [],
+});
 
 export class SaveManager {
   constructor() { this.data = this.load(); }
@@ -34,15 +53,20 @@ export class SaveManager {
   load() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { ...DEFAULT, upgrades: { ...DEFAULT.upgrades }, settings: { ...DEFAULT.settings } };
+      if (!raw) return fresh();
       const parsed = JSON.parse(raw);
       const merged = deepMerge(DEFAULT, parsed);
       merged.upgrades = deepMerge(DEFAULT.upgrades, parsed.upgrades || {});
       merged.settings = deepMerge(DEFAULT.settings, parsed.settings || {});
+      merged.meta = deepMerge(DEFAULT.meta, parsed.meta || {});
+      merged.rogueBest = deepMerge(DEFAULT.rogueBest, parsed.rogueBest || {});
+      merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
+      if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
+      if (!Array.isArray(merged.rogueLeaderboard)) merged.rogueLeaderboard = [];
       return merged;
     } catch (e) {
       console.warn('存档读取失败，使用默认存档', e);
-      return { ...DEFAULT, upgrades: { ...DEFAULT.upgrades }, settings: { ...DEFAULT.settings } };
+      return fresh();
     }
   }
 
@@ -56,9 +80,11 @@ export class SaveManager {
 
   reset() {
     try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignore */ }
-    this.data = { ...DEFAULT, upgrades: { ...DEFAULT.upgrades }, settings: { ...DEFAULT.settings } };
+    this.data = fresh();
     this.save();
   }
+
+  /* ---------------- 经典模式 ---------------- */
 
   upgradeLevel(key) { return this.data.upgrades[key] || 0; }
 
@@ -105,5 +131,29 @@ export class SaveManager {
 
   achievementList() {
     return ACHIEVEMENTS.map(a => ({ ...a, unlocked: !!this.data.achievements[a.id] }));
+  }
+
+  /* ---------------- 裂隙远征（Rogue） ---------------- */
+
+  metaLevel(key) { return this.data.meta[key] || 0; }
+
+  buyMeta(key) {
+    const def = META_UPGRADES[key];
+    if (!def) return false;
+    const lv = this.metaLevel(key);
+    if (lv >= def.max) return false;
+    const cost = def.cost(lv);
+    if ((this.data.dust || 0) < cost) return false;
+    this.data.dust -= cost;
+    this.data.meta[key] = lv + 1;
+    this.save();
+    return true;
+  }
+
+  markRelicSeen(id) {
+    if (id && !this.data.relicsSeen[id]) {
+      this.data.relicsSeen[id] = Date.now();
+      this.save();
+    }
   }
 }

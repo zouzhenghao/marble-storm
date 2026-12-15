@@ -1,6 +1,6 @@
-/** entities.js — 弹珠、挡板、砖块、道具、激光 + 关卡构建器 */
-import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES } from './config.js';
-import { rand, TAU } from './utils.js';
+/** entities.js — 弹珠、挡板、砖块（含首领核心）、道具、激光 + 关卡构建器（经典 & 远征） */
+import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS } from './config.js';
+import { rand, randInt, clamp, TAU, weightedPick } from './utils.js';
 
 let UID = 1;
 export const nextId = () => UID++;
@@ -20,6 +20,7 @@ export class Ball {
     this.trail = [];
     this.age = 0;
     this.exploded = false;
+    this.relicFire = false;      // 由遗物「烈焰涂装」转换的球（接球后恢复普通）
   }
   launch(angle, speed) {
     this.stuck = false;
@@ -42,6 +43,15 @@ export class Ball {
         ctx.beginPath(); ctx.moveTo(this.trail[i - 1].x, this.trail[i - 1].y);
         ctx.lineTo(this.trail[i].x, this.trail[i].y); ctx.stroke();
       }
+      ctx.restore();
+    }
+    // 连击光环：连击越高越亮
+    if (this.combo >= 3) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.85, 0.22 + this.combo * 0.055);
+      ctx.strokeStyle = '#ff7ab8'; ctx.lineWidth = 2;
+      ctx.shadowColor = '#ff2e88'; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.arc(this.x, this.y, this.r + 4 + Math.min(6, this.combo * 0.35), 0, TAU); ctx.stroke();
       ctx.restore();
     }
     ctx.save();
@@ -83,7 +93,8 @@ export class Paddle {
   draw(ctx, hasLaser) {
     const x = this.x - this.w / 2, y = this.y - this.h / 2;
     ctx.save();
-    ctx.shadowColor = '#4aa8ff'; ctx.shadowBlur = 16 + this.flash * 20;
+    ctx.shadowColor = hasLaser ? '#ff6b8b' : '#4aa8ff';
+    ctx.shadowBlur = 16 + this.flash * 20 + (hasLaser ? 8 : 0);
     const g = ctx.createLinearGradient(x, y, x, y + this.h);
     g.addColorStop(0, this.flash > 0 ? '#fff' : '#8fd3ff');
     g.addColorStop(0.5, '#3a8bff');
@@ -102,21 +113,25 @@ export class Paddle {
   }
 }
 
-/** 砖块 */
+/** 砖块（含首领核心） */
 export class Brick {
   constructor(x, y, type, w = PHYSICS.BRICK_W, h = PHYSICS.BRICK_H) {
     this.id = nextId();
     this.x = x; this.y = y; this.w = w; this.h = h;
     this.type = type;
-    this.def = BRICK_TYPES[type];
+    this.def = BRICK_TYPES[type] || BRICK_TYPES.normal;
     this.hp = this.def.hp;
     this.maxHp = this.def.hp;
     this.alive = true;
     this.flash = 0;
+    this.guard = false;
+    this.isBoss = false;
   }
   update(dt) { if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 4); }
+
   draw(ctx) {
     if (!this.alive) return;
+    if (this.isBoss) return this._drawBoss(ctx);
     const d = this.def;
     const x = this.x - this.w / 2, y = this.y - this.h / 2;
     ctx.save();
@@ -127,13 +142,70 @@ export class Brick {
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.roundRect(x, y, this.w, this.h, 5); ctx.fill();
     ctx.restore();
-    // 高光与血量
+    // 高光
     ctx.fillStyle = 'rgba(255,255,255,0.28)';
     ctx.beginPath(); ctx.roundRect(x + 3, y + 2, this.w - 6, 5, 2); ctx.fill();
-    if (d.label) {
-      ctx.fillStyle = this.type === 'steel' ? 'rgba(255,255,255,0.6)' : 'rgba(10,20,40,0.75)';
+    // 字符 / 血量
+    let text = '';
+    if (this.type === 'steel') text = '▩';
+    else if (this.type === 'power') text = '★';
+    else if (this.type === 'bomb') text = '✸';
+    else if (this.type === 'gold') text = '✦';
+    else if (this.hp > 1) text = String(this.hp);
+    if (text) {
+      const dark = this.type !== 'steel';
+      ctx.fillStyle = dark ? 'rgba(10,20,40,0.8)' : 'rgba(255,255,255,0.65)';
       ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(this.type === 'steel' ? '▩' : String(Math.max(1, this.hp)), this.x, this.y + 2);
+      ctx.fillText(text, this.x, this.y + 2);
+    }
+    // 炸弹砖火花点
+    if (this.type === 'bomb' && this.flash <= 0) {
+      ctx.fillStyle = 'rgba(255,230,150,0.85)';
+      ctx.beginPath(); ctx.arc(x + this.w - 9, y + 7, 2, 0, TAU); ctx.fill();
+    }
+  }
+
+  _drawBoss(ctx) {
+    const x = this.x - this.w / 2, y = this.y - this.h / 2;
+    const ratio = clamp(this.hp / this.maxHp, 0, 1);
+    const pulse = 0.5 + 0.5 * Math.sin((this.pulse || 0) * 5);
+    const c = this.def.color || '#ff5e8b', glow = this.def.glow || '#b3123f';
+    ctx.save();
+    ctx.shadowColor = this.enraged ? '#ff2e4c' : glow;
+    ctx.shadowBlur = 26 + pulse * 12;
+    const g = ctx.createLinearGradient(x, y, x, y + this.h);
+    if (this.enraged) { g.addColorStop(0, this.flash > 0 ? '#fff' : '#ff7b6b'); g.addColorStop(1, '#8f1026'); }
+    else { g.addColorStop(0, this.flash > 0 ? '#fff' : c); g.addColorStop(1, glow); }
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.roundRect(x, y, this.w, this.h, 14); ctx.fill();
+    ctx.restore();
+
+    // 装甲内框
+    ctx.strokeStyle = 'rgba(255,255,255,0.32)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(x + 4, y + 4, this.w - 8, this.h - 8, 10); ctx.stroke();
+
+    // 能量核心（眼）
+    ctx.save();
+    ctx.shadowColor = '#ffe066'; ctx.shadowBlur = 18;
+    const eg = ctx.createRadialGradient(this.x, this.y, 2, this.x, this.y, 17);
+    eg.addColorStop(0, '#fffbe0'); eg.addColorStop(0.5, '#ffd166'); eg.addColorStop(1, this.enraged ? '#ff2e4c' : '#ff7a45');
+    ctx.fillStyle = eg;
+    ctx.beginPath(); ctx.arc(this.x, this.y, 13 + pulse * 2, 0, TAU); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#1b0a14';
+    ctx.beginPath(); ctx.ellipse(this.x, this.y, 4, 8 + pulse * 2, 0, 0, TAU); ctx.fill();
+
+    // 血量裂纹
+    if (ratio < 0.66) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + this.w * 0.2, y + 4); ctx.lineTo(x + this.w * 0.29, y + this.h * 0.52); ctx.lineTo(x + this.w * 0.22, y + this.h - 4);
+      ctx.stroke();
+    }
+    if (ratio < 0.33) {
+      ctx.beginPath();
+      ctx.moveTo(x + this.w * 0.8, y + 4); ctx.lineTo(x + this.w * 0.71, y + this.h * 0.52); ctx.lineTo(x + this.w * 0.78, y + this.h - 4);
+      ctx.stroke();
     }
   }
 }
@@ -179,9 +251,14 @@ export class Laser {
   }
 }
 
-/** 关卡构建器：生成砖块阵列（每行按列数居中） */
+/* ---------------- 关卡构建器 ---------------- */
+
+const CHAR_TYPE = { N: 'normal', T: 'tough', H: 'hard', S: 'steel', P: 'power', B: 'bomb', G: 'gold' };
+
+/** 关卡构建器：按行/网格生成砖块阵列（每行按列数居中） */
 export class LevelBuilder {
   constructor() { this.bricks = []; }
+
   _cols(count, row, type, top, shift = 0) {
     const step = PHYSICS.BRICK_W + PHYSICS.BRICK_GAP;
     const totalW = count * step - PHYSICS.BRICK_GAP;
@@ -213,5 +290,124 @@ export class LevelBuilder {
       this.bricks.push(new Brick(x0, y, type));
       this.bricks.push(new Brick(x0 + (cols - 1) * step, y, type));
     }
+  }
+
+  /** 字符画模板：8 列网格，每行字符数可不同（短行自动居中） */
+  pattern(rows, top = 96) {
+    const stepX = PHYSICS.BRICK_W + PHYSICS.BRICK_GAP;
+    const stepY = PHYSICS.BRICK_H + PHYSICS.BRICK_GAP;
+    rows.forEach((row, r) => {
+      const chars = [...row];
+      const totalW = chars.length * stepX - PHYSICS.BRICK_GAP;
+      const x0 = (480 - totalW) / 2 + PHYSICS.BRICK_W / 2;
+      chars.forEach((ch, c) => {
+        const type = CHAR_TYPE[ch];
+        if (!type) return;
+        const x = x0 + c * stepX, y = top + r * stepY;
+        if (x > 18 && x < 462) this.bricks.push(new Brick(x, y, type));
+      });
+    });
+    return this;
+  }
+
+  /** 8 列网格坐标（第 col 列、第 row 行） */
+  gridPos(col, row, top = 96) {
+    const stepX = PHYSICS.BRICK_W + PHYSICS.BRICK_GAP, stepY = PHYSICS.BRICK_H + PHYSICS.BRICK_GAP;
+    const x0 = (480 - (8 * stepX - PHYSICS.BRICK_GAP)) / 2 + PHYSICS.BRICK_W / 2;
+    return { x: x0 + col * stepX, y: top + row * stepY };
+  }
+}
+
+/** 远征关卡构建器：随机模板 + 层数强化 + 特殊砖 + 词缀 */
+export class RogueBuilder extends LevelBuilder {
+  constructor({ floor, nodeType, affixes = [], relic = null, boss = null } = {}) {
+    super();
+    this.floor = floor || 1;
+    this.nodeType = nodeType || 'battle';
+    this.affixes = affixes || [];
+    this.relic = relic || {};
+    this.boss = boss || null;
+  }
+
+  build() {
+    if (this.boss) return this._buildBoss();
+    const pool = ROGUE_PATTERNS.filter(p => p.minFloor <= this.floor);
+    const picked = weightedPick(pool.map((p, i) => ({ i, w: p.weight || 10 }))).i;
+    const pat = pool[picked];
+    this.pattern(pat.rows, 100);
+    const maxRow = pat.rows.length;
+
+    // 随层数把普通砖升级为加固 / 坚硬
+    const up = Math.min(0.42, 0.03 + this.floor * 0.03 + (this.nodeType === 'elite' ? 0.12 : 0));
+    for (const br of this.bricks) {
+      if (br.type === 'normal' && Math.random() < up) this._retype(br, 'tough');
+      else if (br.type === 'tough' && Math.random() < up * 0.55) this._retype(br, 'hard');
+    }
+
+    // 候选砖池（所有非钢块），用于改造特殊砖：星星砖保底，炸弹 / 黄金按层数
+    const flex = this._shuffle(this.bricks.filter(b => b.type !== 'steel'));
+    // 至少 1 块星星砖
+    if (flex.length) this._retype(flex.shift(), 'power');
+    if (flex.length && Math.random() < 0.35) this._retype(flex.shift(), 'power');
+    // 炸弹砖
+    const bombs = this.floor >= 3 ? 2 + (this.nodeType === 'elite' ? 1 : 0) : 0;
+    for (let i = 0; i < bombs && flex.length; i++) this._retype(flex.pop(), 'bomb');
+    // 高楼层出现黄金砖
+    if (this.floor >= 6 && flex.length) this._retype(flex.pop(), 'gold');
+    // 遗物「点金术」
+    for (let i = 0; i < (this.relic.golden || 0) && flex.length; i++) this._retype(flex.pop(), 'gold');
+
+    // 词缀：铁壁（所有非钢、非星星砖 +1 血）
+    if (this.affixes.includes('armor')) {
+      for (const br of this.bricks) {
+        if (br.type !== 'steel' && br.type !== 'power') { br.hp++; br.maxHp++; }
+      }
+    }
+
+    // 词缀：钢铁（在空白网格补入钢块，避开已有砖）
+    if (this.affixes.includes('steel')) {
+      const n = 3 + (this.nodeType === 'elite' ? 1 : 0);
+      let placed = 0, tries = 0;
+      while (placed < n && tries++ < 70) {
+        const col = randInt(0, 7), row = randInt(0, maxRow + 1);
+        const p = this.gridPos(col, row, 100);
+        if (p.y > 420) continue;
+        if (this.bricks.some(b => Math.abs(b.x - p.x) < 54 && Math.abs(b.y - p.y) < 28)) continue;
+        this.bricks.push(new Brick(p.x, p.y, 'steel'));
+        placed++;
+      }
+    }
+    return this;
+  }
+
+  _buildBoss() {
+    const def = this.boss;
+    this.pattern(def.arena || [], 128);
+    const core = new Brick(240, def.coreY || 300, 'boss', def.w, def.h);
+    core.isBoss = true;
+    core.def = { ...BRICK_TYPES.boss, color: def.color, glow: def.glow, name: def.name };
+    core.hp = core.maxHp = def.hp;
+    core.bossDef = def;
+    core.bossName = def.name;
+    core.bossIndex = def.index;
+    core.spawnTimer = def.spawnEvery || 9;
+    core.baseY = core.y;
+    core.enraged = false;
+    core.pulse = 0;
+    this.bricks.push(core);
+    return this;
+  }
+
+  _shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  _retype(br, type) {
+    br.type = type;
+    br.def = BRICK_TYPES[type];
+    br.hp = br.maxHp = br.def.hp;
   }
 }

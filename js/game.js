@@ -1,23 +1,32 @@
-/** game.js — 打砖块核心编排：状态机、挡板接球、砖块击破、道具、计分、渲染 */
-import { VIEW, PHYSICS, FEEL, LEVELS, BALL_TYPES, POWERUPS, SCORE, ACHIEVEMENTS } from './config.js';
-import { clamp, rand, pick, weightedPick, TAU } from './utils.js';
+/** game.js — 打砖块核心编排：状态机、挡板接球、砖块击破、遗物/词缀/首领、计分、渲染 */
+import {
+  VIEW, PHYSICS, FEEL, LEVELS, POWERUPS, BRICK_TYPES, SCORE, ACHIEVEMENTS,
+  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES,
+} from './config.js';
+import { clamp, rand, pick, randInt, TAU } from './utils.js';
 import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
-import { Ball, Paddle, PowerUp, Laser, LevelBuilder } from './entities.js';
+import { Ball, Paddle, PowerUp, Laser, LevelBuilder, RogueBuilder } from './entities.js';
 import { Effects } from './particles.js';
 
 export class Game {
-  constructor({ save, audio, input, on }) {
-    this.save = save; this.audio = audio; this.input = input;
+  constructor({ save, audio, input, rogue, on }) {
+    this.save = save; this.audio = audio; this.input = input; this.rogue = rogue || null;
     this.on = on || {};
     this.fx = new Effects();
 
-    this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|shop|achievements|leaderboard|tutorial|settings
+    this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|summary|...
+    this.mode = 'classic'; // classic | rogue
+    this.relic = null;     // 远征战斗中的遗物效果表
+    this.affixes = [];     // 当前战斗词缀
+    this.actIndex = 0;     // 远征幕（背景配色）
+
     this.levelIndex = 0;
     this.level = null;
     this.bricks = [];
     this.balls = [];
     this.powerups = [];
     this.lasers = [];
+    this.boss = null;
     this.paddle = new Paddle();
     this.lives = 0;
     this.livesPerLevel = 0;
@@ -34,14 +43,13 @@ export class Game {
     this.lostThisLevel = 0;
     this.stars = [];
     this._initStars();
+    this._resetBattleCounters();
 
     this.input.onPaddle = x => { if (this.state === 'playing') this.paddle.targetX = x; };
     this.input.onPause = () => this.togglePause();
     this.input.onAction = key => {
       if (key === 'launch') this.action();
-      else if (key === 'left') this.paddle.vx = -380;
-      else if (key === 'right') this.paddle.vx = 380;
-      else if (key === 'restart') { if (this.state === 'playing') this.startLevel(this.levelIndex, true); }
+      else if (key === 'restart') { if (this.state === 'playing' && this.mode === 'classic') this.startLevel(this.levelIndex, true); }
     };
   }
 
@@ -49,16 +57,43 @@ export class Game {
     for (let i = 0; i < 70; i++) this.stars.push({ x: rand(0, VIEW.W), y: rand(0, VIEW.H), r: rand(0.4, 1.6), p: rand(0, TAU), s: rand(0.5, 2) });
   }
 
-  get paddleMul() { return 1 + this.save.upgradeLevel('paddle') * 0.08; }
+  get paddleMul() {
+    const base = 1 + this.save.upgradeLevel('paddle') * 0.08;
+    return base + (this.mode === 'rogue' && this.relic ? this.relic.wide * 0.2 : 0);
+  }
   get controlMul() { return 1 + this.save.upgradeLevel('control') * 0.10; }
   get comboBonus() { return 1 + this.save.upgradeLevel('combo') * 0.25; }
   get rewardMul() { return 1 + this.save.upgradeLevel('reward') * 0.1; }
   get extraLives() { return this.save.upgradeLevel('life'); }
   get shakeOn() { return this.save.data.settings.shake; }
+  get hasLaser() {
+    return this.time < this.laserUntil || !!(this.mode === 'rogue' && this.relic && this.relic.infinite);
+  }
 
-  /* ---------------- 关卡流程 ---------------- */
+  /* ---------------- 战斗共享状态 ---------------- */
+
+  _resetBattleCounters() {
+    this.affixes = [];
+    this.affixRegen = false; this.affixWind = false; this.battleNarrow = 1;
+    this.windT = 0; this.windAccel = 0;
+    this.regenPool = []; this.regenTimer = 7; this.regenLeft = 3;
+    this.battleGold = 0;
+    this.battleShield = (this.mode === 'rogue' && this.relic) ? (this.relic.shield || 0) : 0;
+    this.bombCounter = 0;
+    this.fireCharge = 0;
+    this.stormUsed = false;
+    this.vampireCounter = 0; this.vampireHeals = 0;
+    this.autoLaserTimer = this.relic && this.relic.laserInterval ? this.relic.laserInterval : 0;
+    this.boss = null;
+  }
+
+  /* ---------------- 经典模式流程 ---------------- */
 
   startLevel(index, resetScore = false) {
+    this.mode = 'classic';
+    this.relic = null;
+    this.actIndex = 0;
+    this._resetBattleCounters();
     this.levelIndex = clamp(index, 0, LEVELS.length - 1);
     this.level = LEVELS[this.levelIndex];
     const b = new LevelBuilder();
@@ -77,39 +112,16 @@ export class Game {
     this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0;
+    this.laserTimer = 0;
     this.paddle = new Paddle();
     this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
-    this._spawnBall();
+    this._spawnStuckBalls(1);
     this.fx.clear();
     this.state = 'playing';
     this.audio.init(); this.audio.resume(); this.audio.startMusic();
     this.on.screen?.('playing');
     if (this.level.tip) this.on.toast?.(`第 ${this.levelIndex + 1} 关 · ${this.level.name}：${this.level.tip}`, '#8fd3ff', 4200);
     this.emitHud();
-  }
-
-  _spawnBall() {
-    const ball = new Ball(this.paddle.x, this.paddle.y - PHYSICS.PADDLE_H / 2 - PHYSICS.BALL_RADIUS - 2, 0, 0, this.nextBallType, PHYSICS.BALL_RADIUS);
-    ball.stuck = true;
-    this.balls.push(ball);
-    this.nextBallType = 'normal';
-  }
-
-  action() {
-    if (this.state !== 'playing') return;
-    const stuck = this.balls.find(b => b.stuck);
-    if (stuck) {
-      stuck.launch(this.launchAngle, this.ballSpeed * (this.time < this.slowUntil ? FEEL.SLOWMO_SCALE : 1));
-      this.audio.play('launch');
-      this.fx.addShake(2, this.shakeOn);
-      return;
-    }
-    if (this.laserUntil > this.time && this.laserTimer <= 0) {
-      this.lasers.push(new Laser(this.paddle.x - this.paddle.w / 2 + 6, this.paddle.y - 12));
-      this.lasers.push(new Laser(this.paddle.x + this.paddle.w / 2 - 6, this.paddle.y - 12));
-      this.laserTimer = PHYSICS.LASER_COOLDOWN;
-      this.audio.play('ui');
-    }
   }
 
   nextLevel() {
@@ -123,6 +135,97 @@ export class Game {
   }
   toMenu() { this.state = 'menu'; this.audio.stopMusic(); this.on.screen?.('menu'); }
 
+  /* ---------------- 裂隙远征（Rogue）战斗流程 ---------------- */
+
+  startRogueBattle() {
+    const run = this.rogue && this.rogue.run;
+    if (!run) return;
+    this.mode = 'rogue';
+    this.relic = this.rogue.buildCombatMods();
+    this._resetBattleCounters();
+
+    const floor = run.floor, nodeType = run.nodeType;
+    const isBoss = nodeType === 'boss';
+    const affixes = isBoss ? [] : (run.affixes || []);
+    this.actIndex = floor <= 5 ? 0 : floor <= 10 ? 1 : 2;
+    this.affixes = affixes;
+    this.affixRegen = affixes.includes('regen');
+    this.affixWind = affixes.includes('wind');
+    this.battleNarrow = affixes.includes('narrow') ? 0.85 : 1;
+
+    const nodeLabel = isBoss ? '首领' : nodeType === 'elite' ? '精英' : '战斗';
+    this.levelIndex = clamp(floor - 1, 0, 98);
+    this.level = { name: `第 ${floor} 层 · ${nodeLabel}`, tip: null };
+
+    const bossDef = isBoss ? (BOSSES[ROGUE.BOSS_FLOORS.indexOf(floor)] || BOSSES[0]) : null;
+    const b = new RogueBuilder({ floor, nodeType, affixes, relic: this.relic, boss: bossDef });
+    this.bricks = b.build().bricks;
+    this.boss = this.bricks.find(x => x.isBoss) || null;
+    this.brickTotal = this.bricks.filter(br => br.type !== 'steel' && !br.isBoss).length;
+    this.bricksLeft = this.brickTotal;
+
+    this.livesPerLevel = run.maxLives;
+    this.lives = run.lives;
+    this.score = run.score;
+    this.balls = []; this.powerups = []; this.lasers = [];
+    const baseSpeed = PHYSICS.BALL_SPEED + Math.min(120, (floor - 1) * ROGUE.FLOOR_SPEED) + (nodeType === 'elite' ? ROGUE.ELITE_SPEED : 0);
+    this.ballSpeed = Math.min(PHYSICS.SPEED_MAX, baseSpeed * (affixes.includes('speed') ? 1.12 : 1));
+    this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.nextBallType = 'normal';
+    this.time = 0; this.laserTimer = 0;
+    this.paddle = new Paddle();
+    this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul * this.battleNarrow);
+    this._spawnStuckBalls(1 + (this.relic.multi || 0) + (this.relic.mirror || 0));
+    this.fx.clear();
+    this.state = 'playing';
+    this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    this.on.screen?.('playing');
+
+    const parts = [`第 ${floor} 层 · ${nodeLabel}`];
+    if (affixes.length) parts.push(affixes.map(k => `${AFFIXES[k].icon}${AFFIXES[k].name}`).join(' '));
+    if (isBoss && bossDef) parts.push(`👑 ${bossDef.name} 现身！`);
+    this.on.toast?.(parts.join(' · '), isBoss ? '#ffd166' : affixes.length ? '#ff9f43' : '#8fd3ff', 3200);
+    this.emitHud();
+  }
+
+  _spawnStuckBalls(n = 1) {
+    for (let i = 0; i < n; i++) {
+      const ball = new Ball(this.paddle.x, this.paddle.y - PHYSICS.PADDLE_H / 2 - PHYSICS.BALL_RADIUS - 2, 0, 0, this.nextBallType, PHYSICS.BALL_RADIUS);
+      ball.stuck = true;
+      this.balls.push(ball);
+    }
+    this.nextBallType = 'normal';
+  }
+
+  action() {
+    if (this.state !== 'playing') return;
+    const stuck = this.balls.filter(b => b.stuck);
+    if (stuck.length) {
+      const slow = this.time < this.slowUntil ? FEEL.SLOWMO_SCALE : 1;
+      const n = stuck.length;
+      stuck.forEach((b, i) => {
+        b.stuck = false;
+        b.launch(this.launchAngle + (i - (n - 1) / 2) * 0.2, this.ballSpeed * slow);
+      });
+      this.save.data.totalBallsFired = (this.save.data.totalBallsFired || 0) + 1;
+      this.audio.play('launch');
+      this.fx.addShake(2, this.shakeOn);
+      return;
+    }
+    if (this.hasLaser && this.laserTimer <= 0) {
+      this._fireLasers();
+      this.laserTimer = this.mode === 'rogue' && this.relic && this.relic.infinite ? 0.42 : PHYSICS.LASER_COOLDOWN;
+      this.audio.play('laser');
+    }
+  }
+
+  _fireLasers() {
+    const y = this.paddle.y - this.paddle.h / 2 - 10;
+    this.lasers.push(new Laser(this.paddle.x - this.paddle.w / 2 + 8, y));
+    this.lasers.push(new Laser(this.paddle.x + this.paddle.w / 2 - 8, y));
+  }
+
   /* ---------------- 主循环 ---------------- */
 
   update(dtReal) {
@@ -134,60 +237,167 @@ export class Game {
     this.time += dt;
     this.laserTimer = Math.max(0, this.laserTimer - dt);
 
-    // 挡板宽度（加宽道具平滑过渡）
-    const wantW = PHYSICS.PADDLE_W * this.paddleMul * (this.time < this.expandUntil ? 1.6 : 1);
+    // 挡板宽度（加宽道具 / 窄屏词缀平滑过渡）
+    const wantW = PHYSICS.PADDLE_W * this.paddleMul * this.battleNarrow * (this.time < this.expandUntil ? 1.6 : 1);
     this.paddle.w += (wantW - this.paddle.w) * Math.min(1, dt * 8);
 
-    if (this.input.mode === 'keyboard') this.paddle.x += this.input.keyDir * 460 * dt;
-    this.paddle.update(dt, this.input.mode, this.paddle.targetX);
+    if (this.input.mode === 'keyboard') {
+      const dir = this.input.keyDir;
+      this.paddle.x = clamp(this.paddle.x + dir * 470 * dt, this.paddle.w / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - this.paddle.w / 2);
+      this.paddle.vx = dir * 470;
+    } else {
+      this.paddle.update(dt, 'pointer', this.paddle.targetX);
+    }
+    if (this.paddle.flash > 0) this.paddle.flash = Math.max(0, this.paddle.flash - dt * 4);
 
-    // 吸咐球跟随挡板
+    // 吸附球跟随挡板（多球横向排开）
+    let si = 0;
+    const stuckN = this.balls.filter(b => b.stuck).length;
     for (const ball of this.balls) if (ball.stuck) {
-      ball.x = this.paddle.x;
+      ball.x = this.paddle.x + (si - (stuckN - 1) / 2) * (ball.r * 2 + 6);
       ball.y = this.paddle.y - PHYSICS.PADDLE_H / 2 - ball.r - 2;
       ball.trail.length = 0;
+      si++;
+    }
+
+    // 遗物「脉冲模块」：自动激光
+    if (this.relic && this.relic.laserInterval) {
+      this.autoLaserTimer -= dt;
+      if (this.autoLaserTimer <= 0) {
+        this.autoLaserTimer = this.relic.laserInterval;
+        this._fireLasers();
+        this.audio.play('laser');
+      }
+    }
+
+    // 首领移动与召唤
+    if (this.boss && this.boss.alive) this._updateBoss(dt);
+
+    // 词缀：乱流
+    if (this.affixWind) {
+      this.windT += dt;
+      this.windAccel = Math.sin(this.windT * 0.9) * 130;
+    }
+    // 词缀：再生
+    if (this.affixRegen && this.regenLeft > 0 && this.bricksLeft > 0) {
+      this.regenTimer -= dt;
+      if (this.regenTimer <= 0) this._regenTick();
     }
 
     const steps = clamp(Math.ceil(dt / PHYSICS.SUBSTEP), 1, 16);
     const h = dt / steps;
-    for (let s = 0; s < steps; s++) this._physicsStep(h);
+    for (let s = 0; s < steps && this.state === 'playing'; s++) this._physicsStep(h);
 
     for (const br of this.bricks) br.update(dt);
-    for (let i = this.powerups.length - 1; i >= 0; i--) {
-      const pu = this.powerups[i]; pu.update(dt);
-      if (!pu.alive) { this.powerups.splice(i, 1); continue; }
-      if (Math.abs(pu.x - this.paddle.x) < this.paddle.w / 2 + pu.r && Math.abs(pu.y - this.paddle.y) < 22 + pu.r) {
-        this._collectPowerup(pu); pu.alive = false; this.powerups.splice(i, 1);
-      }
-    }
-    for (let i = this.lasers.length - 1; i >= 0; i--) {
-      const ls = this.lasers[i]; ls.update(dt);
-      if (!ls.alive) { this.lasers.splice(i, 1); continue; }
-      for (const br of this.bricks) {
-        if (br.alive && Math.abs(ls.x - br.x) < br.w / 2 && Math.abs(ls.y - br.y) < br.h / 2) {
-          this._hitBrick(br, null, true); ls.alive = false; break;
+
+    if (this.state === 'playing') {
+      // 道具（磁力线圈：减速 + 向挡板漂移）
+      const mag = this.mode === 'rogue' && this.relic ? (this.relic.magnet || 0) : 0;
+      for (let i = this.powerups.length - 1; i >= 0; i--) {
+        const pu = this.powerups[i];
+        pu.update(dt * (1 - Math.min(0.75, 0.3 * mag)));
+        if (mag) pu.x += clamp(this.paddle.x - pu.x, -1, 1) * 70 * mag * dt;
+        if (!pu.alive) { this.powerups.splice(i, 1); continue; }
+        if (Math.abs(pu.x - this.paddle.x) < this.paddle.w / 2 + pu.r && Math.abs(pu.y - this.paddle.y) < 22 + pu.r) {
+          this._collectPowerup(pu); pu.alive = false; this.powerups.splice(i, 1);
         }
       }
+      // 激光
+      for (let i = this.lasers.length - 1; i >= 0; i--) {
+        const ls = this.lasers[i]; ls.update(dt);
+        if (!ls.alive) { this.lasers.splice(i, 1); continue; }
+        for (const br of this.bricks) {
+          if (!br.alive) continue;
+          if (Math.abs(ls.x - br.x) < br.w / 2 && Math.abs(ls.y - br.y) < br.h / 2) {
+            this._hitBrick(br, null, true); ls.alive = false; break;
+          }
+        }
+        if (this.state !== 'playing') break;
+      }
+      // 掉出界外的球
+      if (this.state === 'playing') {
+        for (let i = this.balls.length - 1; i >= 0; i--) {
+          const ball = this.balls[i];
+          if (ball.y - ball.r > PHYSICS.LOSE_Y) { ball.alive = false; this.balls.splice(i, 1); }
+        }
+        if (this.balls.length === 0) this._loseLife();
+      }
     }
-
-    for (let i = this.balls.length - 1; i >= 0; i--) {
-      const ball = this.balls[i];
-      if (ball.y - ball.r > PHYSICS.LOSE_Y) { ball.alive = false; this.balls.splice(i, 1); }
-    }
-    if (this.balls.length === 0) this._loseLife();
 
     this.fx.update(dtReal);
     this.emitHud();
   }
 
+  _regenTick() {
+    while (this.regenPool.length) {
+      const idx = Math.floor(Math.random() * this.regenPool.length);
+      const b = this.regenPool.splice(idx, 1)[0];
+      if (b.alive || b.isBoss || b.type === 'steel' || b.guard) continue;
+      b.alive = true; b.hp = 1; b.flash = 1; this.bricksLeft++;
+      this.regenLeft--;
+      this.regenTimer = 7;
+      this.audio.play('powerup');
+      this.fx.ring(b.x, b.y, '#7dffcf', { maxR: 46, width: 3 });
+      this.fx.text(b.x, b.y - 16, '再生', { color: '#7dffcf', size: 12 });
+      this.on.toast?.(`♻ 再生词缀：砖块复原（剩余 ${this.regenLeft} 次）`, '#7dffcf', 1600);
+      return;
+    }
+    this.regenTimer = 2;
+  }
+
+  _updateBoss(dt) {
+    const boss = this.boss, bd = boss.bossDef || {};
+    const sp = (bd.moveSpeed || 1.2) * (boss.enraged ? 1.4 : 1);
+    const amp = (PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT) / 2 - boss.w / 2 - 10;
+    boss.x = VIEW.W / 2 + Math.sin(this.time * sp) * amp;
+    boss.y = boss.baseY + Math.sin(this.time * sp * 0.7) * 7;
+    boss.pulse = this.time;
+    boss.spawnTimer -= dt;
+    if (boss.spawnTimer <= 0) {
+      boss.spawnTimer = (bd.spawnEvery || 9) * (boss.enraged ? 0.62 : 1);
+      this._bossSpawnGuards();
+    }
+  }
+
+  _bossSpawnGuards() {
+    const boss = this.boss;
+    if (!boss || !boss.alive) return;
+    const bd = boss.bossDef || {};
+    const aliveGuards = this.bricks.reduce((n, b) => n + (b.alive && b.guard ? 1 : 0), 0);
+    const room = Math.max(0, (bd.maxGuards || 4) - aliveGuards);
+    if (room <= 0) return;
+    const n = Math.min(room, 2);
+    let made = 0;
+    for (let k = 0; k < n; k++) {
+      for (let tries = 0; tries < 10; tries++) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const gx = clamp(boss.x + side * (boss.w / 2 + 30 + randInt(0, 2) * 58), 46, 434);
+        const gy = boss.y + boss.h / 2 + 26 + randInt(0, 1) * 31;
+        if (gy > 460) continue;
+        if (this.bricks.some(b => b.alive && Math.abs(b.x - gx) < 50 && Math.abs(b.y - gy) < 26)) continue;
+        const type = (bd.guardHp || 1) > 1 ? 'tough' : 'normal';
+        const g = new Brick(gx, gy, type);
+        g.guard = true;
+        if (type === 'tough') g.hp = g.maxHp = bd.guardHp;
+        g.flash = 1;
+        this.bricks.push(g);
+        this.fx.ring(gx, gy, bd.color || '#ff8a4c', { maxR: 34, width: 2 });
+        made++;
+        break;
+      }
+    }
+    if (made) this.audio.play('block');
+  }
+
   _physicsStep(h) {
     for (const ball of this.balls) {
+      if (this.state !== 'playing') break;
       if (!ball.alive || ball.stuck) continue;
       ball.update(h);
       ball.x += ball.vx * h; ball.y += ball.vy * h;
       if (resolveWalls(ball)) this.audio.play('peg');
 
-      // 贯穿弹：记录撞击前的方向，碰撞后恢复（保持直线）
+      // 贯穿 / 烈焰：记录撞击前方向，碰撞后恢复（不改变弹道）
       const preVx = ball.vx, preVy = ball.vy;
       const isPierce = ball.type === 'pierce';
       const isFire = ball.type === 'fire';
@@ -201,18 +411,32 @@ export class Game {
         const normal = collideBrick(ball, br);
         if (normal) {
           ball.hitCooldown.set(br.id, ball.age);
-          this._hitBrick(br, ball, false, normal);
+          this._hitBrick(br, ball, false);
+          if (this.state !== 'playing') break;
           if (isPierce || isFire) { ball.vx = preVx; ball.vy = preVy; }
         }
       }
+      if (this.state !== 'playing') break;
 
       if (collidePaddle(ball, this.paddle, this.controlMul)) {
         this.paddle.flash = 1;
         this.audio.play('bumper');
         this.fx.burst(ball.x, this.paddle.y - 8, '#7fd3ff', 6, { speed: 120, angle: -Math.PI / 2 });
         ball.combo = 0;   // 新一次飞行，连击重置
+        if (ball.relicFire) { ball.relicFire = false; ball.type = 'normal'; }
+        // 遗物「烈焰涂装」：每 N 次接球附加烈焰
+        if (this.mode === 'rogue' && this.relic && this.relic.fireEvery) {
+          this.fireCharge++;
+          if (this.fireCharge >= this.relic.fireEvery) {
+            this.fireCharge = 0;
+            ball.type = 'fire'; ball.relicFire = true;
+            this.fx.text(ball.x, ball.y - 26, '🔥 烈焰充能', { color: '#ffb347', size: 14 });
+            this.audio.play('powerup');
+          }
+        }
       }
 
+      if (this.affixWind) ball.vx += this.windAccel * h;
       const speed = this.ballSpeed * (this.time < this.slowUntil ? FEEL.SLOWMO_SCALE : 1);
       normalizeSpeed(ball, speed);
     }
@@ -220,7 +444,8 @@ export class Game {
 
   _multiplier(ball) {
     const combo = ball ? ball.combo : 0;
-    const lv = Math.min(SCORE.COMBO_MAX, 1 + Math.floor(combo / SCORE.COMBO_PER) * SCORE.COMBO_STEP);
+    const per = this.relic && this.relic.comboPer ? this.relic.comboPer : SCORE.COMBO_PER;
+    const lv = Math.min(SCORE.COMBO_MAX, 1 + Math.floor(combo / per) * SCORE.COMBO_STEP);
     return lv * this.comboBonus * (this.time < this.doubleUntil ? 2 : 1);
   }
 
@@ -232,6 +457,41 @@ export class Game {
     return gained;
   }
 
+  /** 击碎砖块计分（远征暴击：得分 ×3） */
+  _scoreBrick(br, ball) {
+    const base = br.def.score;
+    const crit = this.mode === 'rogue' && this.relic && this.relic.critChance && Math.random() < this.relic.critChance;
+    const gained = Math.round(base * (crit ? 3 : 1) * this._multiplier(ball));
+    this.score += gained; this.levelScore += gained;
+    const color = crit ? '#ffe066' : br.def.color;
+    if (crit) {
+      this.fx.text(br.x, br.y - 34, '暴击 ×3', { color, size: 14 });
+      this.fx.ring(br.x, br.y, '#ffe066', { maxR: 46, width: 2.5 });
+      this.fx.addShake(2, this.shakeOn);
+    }
+    if (ball && ball.combo >= 2) this.fx.text(br.x, br.y - 10, `+${gained} ×${ball.combo}`, { color, size: 16 });
+    else this.fx.text(br.x, br.y - 10, `+${gained}`, { color, size: 15 });
+    return gained;
+  }
+
+  _gainGold(br) {
+    let g = (ROGUE.GOLD_PER_BRICK[br.type] || 3) + (br.def.gold || 0);
+    if (this.relic && this.relic.bounty) g += this.relic.bounty * 10;
+    g = Math.round(g);
+    this.battleGold += g;
+    return g;
+  }
+
+  _powerupChance() {
+    return this.mode === 'rogue' && this.relic ? 0.07 + (this.relic.lucky || 0) * 0.12 : 0.07;
+  }
+
+  _dropPowerup(x, y, force = false) {
+    if (!force && this.powerups.length >= 7) return;
+    if (this.powerups.length >= 10) return;
+    this.powerups.push(new PowerUp(x, y, pick(Object.keys(POWERUPS))));
+  }
+
   _hitBrick(br, ball, byLaser) {
     if (br.type === 'steel') {
       br.flash = 1;
@@ -241,9 +501,30 @@ export class Game {
       return;
     }
 
+    // 首领核心
+    if (br.isBoss) {
+      if (ball && ball.type === 'bomb' && !ball.exploded) {
+        ball.exploded = true;
+        this._explode(br.x, br.y, ball, 1);
+        if (this.state !== 'playing') return;
+        if (br.hp <= 0) { if (br.alive) this._bossDown(br, ball); return; }
+        this._bossAfterDamage(br);
+        return;
+      }
+      br.hp -= 1; br.flash = 1;
+      this.audio.play('bossHit');
+      this.fx.burst(br.x, br.y, '#ffb26b', 10, { speed: 190, shape: 'spark' });
+      this.fx.addShake(FEEL.SHAKE_BRICK + 1, this.shakeOn);
+      this.fx.text(br.x + rand(-26, 26), br.y + br.h / 2 + 10, '-1', { color: '#ffd166', size: 16 });
+      this._addScore(60, ball, br.x + rand(-20, 20), br.y - br.h / 2 - 6, '#ffd166');
+      if (br.hp <= 0) { this._bossDown(br, ball); return; }
+      this._bossAfterDamage(br);
+      return;
+    }
+
     if (ball && ball.type === 'bomb' && !ball.exploded) {
       ball.exploded = true;
-      this._explode(br.x, br.y, ball);
+      this._explode(br.x, br.y, ball, 1);
       return;
     }
 
@@ -256,31 +537,129 @@ export class Game {
       return;
     }
 
+    // 击碎
     br.alive = false;
-    this.bricksLeft--;
+    if (!br.guard) this.bricksLeft--;
     if (ball) { ball.combo++; this.maxCombo = Math.max(this.maxCombo, ball.combo); }
     this.audio.play('goal', { combo: ball ? ball.combo : 1 });
     this.fx.burst(br.x, br.y, br.def.color, 14, { speed: 200 });
     this.fx.ring(br.x, br.y, br.def.glow, { maxR: 40 });
     this.fx.addHitstop(FEEL.HITSTOP_MS / 1000);
     this.fx.addShake(FEEL.SHAKE_BRICK, this.shakeOn);
-    this._addScore(br.def.score, ball, br.x, br.y, br.def.color);
+    this._scoreBrick(br, ball);
 
     this._unlock('first_break');
     if (ball && ball.combo === 5) this._unlock('combo5');
     if (ball && ball.combo >= 10) this._unlock('combo10');
 
-    if (br.type === 'power') {
-      this.powerups.push(new PowerUp(br.x, br.y, weightedPick(Object.keys(POWERUPS).map(k => ({ key: k, w: 1 }))).key));
-    } else if (Math.random() < 0.07 && this.powerups.length < 5) {
-      this.powerups.push(new PowerUp(br.x, br.y, pick(Object.keys(POWERUPS))));
+    if (this.mode === 'rogue') {
+      const g = this._gainGold(br);
+      if (br.type === 'gold') this.fx.text(br.x, br.y - 32, `黄金 +${g}🪙`, { color: '#ffd166', size: 13 });
+      if (this.affixRegen && !br.guard && ['normal', 'tough', 'hard'].includes(br.type)) this.regenPool.push(br);
     }
 
-    if (this.bricksLeft <= 0) this._levelClear();
+    // 星星砖固定掉道具，其余按概率
+    const dropChance = br.type === 'power' ? 1 : this._powerupChance();
+    if (Math.random() < dropChance) this._dropPowerup(br.x, br.y, br.type === 'power');
+
+    // 遗物结算（可能触发爆炸 / 冲击波 / 回复）
+    if (this.mode === 'rogue') this._relicOnDestroy(br, ball);
+    if (this.state !== 'playing') return;
+
+    // 炸弹砖连锁
+    if (br.type === 'bomb') { this._explode(br.x, br.y, ball, 1); if (this.state !== 'playing') return; }
+
+    if (this.bricksLeft <= 0 && !(this.boss && this.boss.alive)) this._levelClear();
   }
 
-  _explode(x, y, ball) {
-    const R = 92;
+  _bossAfterDamage(br) {
+    if (br.bossDef && br.bossDef.enrageAt && !br.enraged && br.hp <= br.maxHp * br.bossDef.enrageAt) {
+      br.enraged = true;
+      this.audio.play('explode');
+      this.fx.screenFlash('#ff2e4c', 0.45);
+      this.fx.addShake(10, this.shakeOn);
+      this.on.toast?.(`🔥 ${br.bossName} 狂暴了！`, '#ff5e6c', 2400);
+    }
+    if (Math.random() < this._powerupChance() * 0.6) this._dropPowerup(br.x, br.y + br.h / 2 + 10);
+  }
+
+  _bossDown(br, ball) {
+    if (!br.alive) return;
+    br.alive = false;
+    this.audio.play('explode'); this.audio.play('win');
+    this.fx.screenFlash('#ffd166', 0.7);
+    this.fx.addShake(16, this.shakeOn);
+    this.fx.addHitstop(0.09);
+    for (let i = 0; i < 3; i++) this.fx.ring(br.x, br.y, '#ffd166', { maxR: 110 + i * 46, width: 6, life: 0.7 });
+    this.fx.burst(br.x, br.y, '#ffd166', 46, { speed: 380, life: 0.9, shape: 'spark' });
+    this._addScore(800, ball, br.x, br.y, '#ffd166');
+    if (this.mode === 'rogue') {
+      const g = ROGUE.BOSS_GOLD + (this.relic && this.relic.bounty ? this.relic.bounty * 10 : 0);
+      this.battleGold += g;
+      this.fx.text(br.x, br.y - 46, `首领击破 +${g}🪙`, { color: '#ffd166', size: 16, life: 1.5 });
+    }
+    for (const b of this.bricks) if (b.alive && !b.isBoss) b.alive = false;
+    this.bricksLeft = 0;
+    this._levelClear();
+  }
+
+  _relicOnDestroy(br, ball) {
+    const R = this.relic;
+    if (!R) return;
+    if (R.bombEvery) {
+      this.bombCounter++;
+      if (this.bombCounter >= R.bombEvery) {
+        this.bombCounter = 0;
+        this.fx.text(br.x, br.y - 20, '💣 爆裂核心', { color: '#ff7a45', size: 12 });
+        this._explode(br.x, br.y, null, 1);
+        if (this.state !== 'playing') return;
+      }
+    }
+    if (R.vampireEvery) {
+      this.vampireCounter++;
+      if (this.vampireCounter >= R.vampireEvery && this.vampireHeals < R.vampireMax) {
+        this.vampireCounter = 0; this.vampireHeals++;
+        this._rogueHeal(1);
+        this.fx.text(br.x, br.y - 42, '🩸 汲取 +1 ♥', { color: '#ff8fb1', size: 14 });
+        this.audio.play('powerup');
+      }
+    }
+    if (R.stormThreshold && !this.stormUsed && ball && ball.combo >= R.stormThreshold) {
+      this._storm(ball);
+    }
+  }
+
+  _storm(ball) {
+    if (this.state !== 'playing') return;
+    this.stormUsed = true;
+    this.audio.play('explode');
+    this.fx.screenFlash('#ffd166', 0.72);
+    this.fx.addShake(14, this.shakeOn);
+    this.fx.addHitstop(0.08);
+    this.fx.ring(VIEW.W / 2, 350, '#ffd166', { maxR: 430, width: 8, life: 0.8 });
+    this.fx.ring(VIEW.W / 2, 350, '#ff8fb1', { maxR: 300, width: 4, life: 0.6 });
+    this.fx.burst(VIEW.W / 2, 350, '#ffd166', 40, { speed: 360, life: 0.9, shape: 'spark' });
+    this.on.toast?.('👑 星爆王冠：全屏冲击波！', '#ffd166', 2400);
+    let n = 0;
+    for (const b of this.bricks) {
+      if (!b.alive || b.isBoss || b.type === 'steel' || b.hp > 1) continue;
+      b.alive = false;
+      if (!b.guard) this.bricksLeft--;
+      n++;
+      this._scoreBrick(b, ball);
+      this.fx.burst(b.x, b.y, b.def.color, 8, { speed: 180 });
+      if (this.mode === 'rogue') {
+        const g = this._gainGold(b);
+        if (b.type === 'gold') this.fx.text(b.x, b.y - 26, `+${g}🪙`, { color: '#ffd166', size: 12 });
+      }
+      if (b.type === 'power') this._dropPowerup(b.x, b.y, true);
+    }
+    if (n === 0) this.on.toast?.('冲击波扫过……但没有 1 血砖块可摧毁', '#93a9cc', 1800);
+    if (this.bricksLeft <= 0 && !(this.boss && this.boss.alive)) this._levelClear();
+  }
+
+  _explode(x, y, ball, depth = 0) {
+    const R = 92 * (this.relic && this.relic.supernova ? 1.5 : 1);
     this.audio.play('explode');
     this.fx.addShake(FEEL.SHAKE_EXPLODE, this.shakeOn);
     this.fx.addHitstop(0.06);
@@ -288,18 +667,44 @@ export class Game {
     this.fx.ring(x, y, '#ff7043', { maxR: R * 1.6, width: 6, life: 0.5 });
     this.fx.burst(x, y, '#ff8a4c', 28, { speed: 320, life: 0.7, shape: 'spark' });
     let killed = 0;
+    const chain = [];
     for (const br of this.bricks) {
-      if (!br.alive || br.type === 'steel') continue;
-      if (Math.hypot(x - br.x, y - br.y) < R) {
-        br.alive = false; this.bricksLeft--; killed++;
-        if (ball) ball.combo++;
-        this._addScore(br.def.score, ball, br.x, br.y, '#ffb26b');
-        if (br.type === 'power') this.powerups.push(new PowerUp(br.x, br.y, pick(Object.keys(POWERUPS))));
+      if (!br.alive) continue;
+      const d = Math.hypot(x - br.x, y - br.y);
+      if (br.isBoss) {
+        if (d < R + 40) {
+          br.hp -= 4; br.flash = 1;
+          this.audio.play('bossHit');
+          this.fx.text(br.x + rand(-20, 20), br.y + br.h / 2 + 10, '-4', { color: '#ffd166', size: 18 });
+          if (br.hp <= 0) { this._bossDown(br, ball); return; }
+          this._bossAfterDamage(br);
+        }
+        continue;
       }
+      if (br.type === 'steel') continue;
+      if (d >= R) continue;
+      br.alive = false;
+      if (!br.guard) this.bricksLeft--;
+      killed++;
+      if (ball) ball.combo++;
+      this._scoreBrick(br, ball);
+      if (this.mode === 'rogue') {
+        const g = this._gainGold(br);
+        if (this.relic && this.relic.supernova) this.battleGold += 8;
+        if (br.type === 'gold') this.fx.text(br.x, br.y - 26, `+${g}🪙`, { color: '#ffd166', size: 12 });
+        if (this.affixRegen && !br.guard && ['normal', 'tough', 'hard'].includes(br.type)) this.regenPool.push(br);
+      }
+      if (br.type === 'power') this._dropPowerup(br.x, br.y, true);
+      else if (Math.random() < this._powerupChance() * 0.6) this._dropPowerup(br.x, br.y);
+      if (br.type === 'bomb' && depth < 3) chain.push(br);
     }
     if (ball) this.maxCombo = Math.max(this.maxCombo, ball.combo);
     if (killed >= 8) this._unlock('bombKill');
-    if (this.bricksLeft <= 0) this._levelClear();
+    for (const cb of chain) {
+      if (this.state !== 'playing') break;
+      this._explode(cb.x, cb.y, null, depth + 1);
+    }
+    if (this.state === 'playing' && this.bricksLeft <= 0 && !(this.boss && this.boss.alive)) this._levelClear();
   }
 
   _collectPowerup(pu) {
@@ -309,9 +714,10 @@ export class Game {
     this.fx.text(pu.x, pu.y - 20, def.name, { color: def.color, size: 17 });
     this.save.data.collectedPowerups++;
     if (this.save.data.collectedPowerups >= 10) this._unlock('collector');
+    const dur = s => Math.round(s * (this.relic && this.relic.timeMul ? this.relic.timeMul : 1));
     switch (pu.type) {
-      case 'expand': this.expandUntil = this.time + 18; this.on.toast?.('↔ 挡板加宽 18 秒', def.color); break;
-      case 'laser': this.laserUntil = this.time + 16; this.on.toast?.('⚡ 激光炮启动！点击发射', def.color); break;
+      case 'expand': { const d = dur(18); this.expandUntil = this.time + d; this.on.toast?.(`↔ 挡板加宽 ${d} 秒`, def.color); break; }
+      case 'laser': { const d = dur(16); this.laserUntil = this.time + d; this.on.toast?.(`⚡ 激光炮启动！点击发射（${d} 秒）`, def.color); break; }
       case 'multi': {
         const src = this.balls.find(b => !b.stuck) || this.balls[0];
         if (src) {
@@ -326,9 +732,9 @@ export class Game {
         }
         this.on.toast?.('●●● 多重弹！', def.color); break;
       }
-      case 'slow': this.slowUntil = this.time + 8; this.on.toast?.('◷ 慢动作 8 秒', def.color); break;
-      case 'extraLife': this.lives++; this.on.toast?.('♥ 额外生命 +1', def.color); break;
-      case 'double': this.doubleUntil = this.time + 12; this.on.toast?.('×2 双倍积分 12 秒！', def.color); break;
+      case 'slow': { const d = dur(8); this.slowUntil = this.time + d; this.on.toast?.(`◷ 慢动作 ${d} 秒`, def.color); break; }
+      case 'extraLife': this._rogueHeal(1); this.on.toast?.('♥ 额外生命 +1', def.color); break;
+      case 'double': { const d = dur(12); this.doubleUntil = this.time + d; this.on.toast?.(`×2 双倍积分 ${d} 秒！`, def.color); break; }
       case 'fire':
         this.nextBallType = 'fire';
         for (const b of this.balls) if (!b.stuck) b.type = 'fire';
@@ -337,8 +743,19 @@ export class Game {
     this.save.save();
   }
 
+  _rogueHeal(n) {
+    const run = this.rogue && this.rogue.run;
+    if (run) {
+      run.lives = Math.min(9, run.lives + n);
+      this.lives = run.lives;
+    } else {
+      this.lives = Math.min(9, this.lives + n);
+    }
+  }
+
   _loseLife() {
     if (this.state !== 'playing') return;
+    if (this.mode === 'rogue') { this._rogueLoseLife(); return; }
     this.lives--;
     this.lostThisLevel++;
     this.audio.play('lose');
@@ -347,16 +764,70 @@ export class Game {
     if (this.lives > 0) {
       this.on.toast?.(`弹珠掉落！剩余 ${this.lives} 条生命`, '#ff8fb1');
       this.nextBallType = 'normal';
-      this._spawnBall();
+      this._spawnStuckBalls(1);
     } else {
       this._gameOver();
     }
     this.emitHud();
   }
 
+  _rogueLoseLife() {
+    const run = this.rogue && this.rogue.run;
+    if (!run) { this._gameOver(); return; }
+    const ballCount = 1 + (this.relic.multi || 0) + (this.relic.mirror || 0);
+
+    // 遗物「相位护盾」
+    if (this.battleShield > 0) {
+      this.battleShield--;
+      this.audio.play('shield');
+      this.fx.ring(this.paddle.x, this.paddle.y - 20, '#7fd3ff', { maxR: 90, width: 5, life: 0.5 });
+      this.fx.text(this.paddle.x, this.paddle.y - 60, '🛡 护盾抵挡！', { color: '#7fd3ff', size: 16 });
+      this.on.toast?.(`🛡 相位护盾抵挡了这次掉落（剩余 ${this.battleShield} 次）`, '#7fd3ff', 1800);
+      this._spawnStuckBalls(ballCount);
+      this.emitHud();
+      return;
+    }
+
+    run.lives--;
+    this.lives = run.lives;
+    this.lostThisLevel++;
+    this.audio.play('lose');
+    this.fx.addShake(FEEL.SHAKE_LOSE, this.shakeOn);
+    this.fx.screenFlash('#ff5e6c', 0.4);
+
+    if (run.lives > 0) {
+      this.on.toast?.(`弹珠掉落！剩余 ${run.lives} 条生命`, '#ff8fb1');
+      this.nextBallType = 'normal';
+      this._spawnStuckBalls(ballCount);
+      this.emitHud();
+      return;
+    }
+
+    // 遗物「不死鸟之羽」
+    if (this.relic && this.relic.phoenix && !run.phoenixUsed) {
+      run.phoenixUsed = true;
+      run.lives = 2; this.lives = 2;
+      this.audio.play('win');
+      this.fx.screenFlash('#ffd166', 0.7);
+      this.fx.ring(this.paddle.x, this.paddle.y - 30, '#ffd166', { maxR: 160, width: 6, life: 0.8 });
+      this.on.toast?.('🪶 不死鸟之羽：浴火重生！生命回复至 2', '#ffd166', 3200);
+      this._spawnStuckBalls(ballCount);
+      this.emitHud();
+      return;
+    }
+    // 星尘祭坛「星尘祝福」
+    if (this.rogue.useMetaRevive()) {
+      this._spawnStuckBalls(ballCount);
+      this.emitHud();
+      return;
+    }
+    this._gameOver();
+  }
+
   _levelClear() {
     if (this.state !== 'playing') return;
     this.state = 'levelClear';
+    if (this.mode === 'rogue') { this._rogueClear(); return; }
     const livesLeft = Math.max(0, this.lives);
     const bonus = Math.round(livesLeft * SCORE.LIFE_BONUS * this.rewardMul);
     this.score += bonus; this.levelScore += bonus;
@@ -382,9 +853,29 @@ export class Game {
     });
   }
 
+  _rogueClear() {
+    const run = this.rogue && this.rogue.run;
+    if (!run) return;
+    this.audio.play('win');
+    this.fx.screenFlash('#ffd166', 0.5);
+    this.fx.burst(VIEW.W / 2, 300, '#ffd166', 32, { speed: 300, life: 1.0 });
+    const isBoss = run.nodeType === 'boss';
+    const clearGold = isBoss ? ROGUE.BOSS_GOLD : (ROGUE.CLEAR_GOLD(run.floor) + (run.nodeType === 'elite' ? 35 : 0));
+    const bonus = clearGold + this.lives * 15;
+    run.score = this.score + bonus;
+    run.lives = this.lives;
+    this.score = run.score;
+    this.on.rogueClear?.({
+      nodeType: run.nodeType, floor: run.floor, isBoss,
+      score: run.score, bonus, battleGold: this.battleGold + bonus,
+      maxCombo: this.maxCombo, lives: run.lives,
+    });
+  }
+
   _gameOver() {
     this.state = 'gameOver';
     this.audio.play('lose');
+    if (this.mode === 'rogue') { this.on.rogueDefeat?.(); return; }
     const entry = { name: this.save.data.playerName || '弹珠侠', score: this.score, level: this.levelIndex + 1, date: Date.now() };
     const rank = this.save.addLeaderboard(entry);
     this.on.screen?.('gameOver', { score: this.score, level: this.levelIndex + 1, bricksLeft: this.bricksLeft, rank });
@@ -398,25 +889,45 @@ export class Game {
   }
 
   emitHud() {
-    this.on.hud?.({
+    const combo = this.balls.reduce((m, b) => (!b.stuck && b.combo > m ? b.combo : m), 0);
+    const d = {
+      mode: this.mode,
       level: this.levelIndex + 1, levelName: this.level?.name || '',
       score: this.score, lives: this.lives, livesTotal: this.livesPerLevel,
-      bricksLeft: this.bricksLeft, brickTotal: this.brickTotal,
-      combo: this.balls.find(b => !b.stuck)?.combo || 0,
+      bricksLeft: this.bricksLeft, brickTotal: this.brickTotal, combo,
       double: Math.max(0, this.doubleUntil - this.time),
       slow: Math.max(0, this.slowUntil - this.time),
       laser: Math.max(0, this.laserUntil - this.time),
+      laserPerm: !!(this.mode === 'rogue' && this.relic && this.relic.infinite),
       expand: Math.max(0, this.expandUntil - this.time),
+      shieldLeft: this.mode === 'rogue' ? this.battleShield : 0,
       stuck: this.balls.some(b => b.stuck),
-    });
+      affixes: this.affixes || [],
+      relics: [],
+      boss: null,
+      floor: 0, floorMax: ROGUE.FLOORS, gold: 0, nodeType: 'battle',
+    };
+    if (this.mode === 'rogue' && this.rogue && this.rogue.run) {
+      const run = this.rogue.run;
+      d.floor = run.floor; d.floorMax = run.floorMax; d.nodeType = run.nodeType;
+      d.gold = run.gold + this.battleGold;
+      d.relics = run.relics;
+      if (this.boss && this.boss.alive) {
+        d.boss = { name: this.boss.bossName, hp: Math.max(0, this.boss.hp), maxHp: this.boss.maxHp, enraged: !!this.boss.enraged };
+      }
+    }
+    this.on.hud?.(d);
   }
 
   /* ---------------- 渲染 ---------------- */
 
   render(ctx) {
     const W = VIEW.W, H = VIEW.H;
+    const pal = this.mode === 'rogue' ? (ROGUE_ACTS[this.actIndex] || ROGUE_ACTS[0]) : null;
     const bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#0b1430'); bg.addColorStop(0.6, '#101d3f'); bg.addColorStop(1, '#0a1024');
+    bg.addColorStop(0, pal ? pal.bg[0] : '#0b1430');
+    bg.addColorStop(0.6, pal ? pal.bg[1] : '#101d3f');
+    bg.addColorStop(1, pal ? pal.bg[2] : '#0a1024');
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
     for (const s of this.stars) {
       ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(this.time * s.s + s.p));
@@ -427,21 +938,33 @@ export class Game {
 
     ctx.save();
     ctx.translate(this.fx.shakeX, this.fx.shakeY);
-    ctx.fillStyle = 'rgba(90,130,200,0.16)';
+    ctx.fillStyle = pal ? 'rgba(140,150,220,0.16)' : 'rgba(90,130,200,0.16)';
     ctx.fillRect(0, 0, PHYSICS.WALL_LEFT, H);
     ctx.fillRect(PHYSICS.WALL_RIGHT, 0, W - PHYSICS.WALL_RIGHT, H);
     ctx.fillRect(0, 0, W, PHYSICS.WALL_TOP);
-    ctx.strokeStyle = 'rgba(120,170,255,0.4)'; ctx.lineWidth = 2;
+    ctx.strokeStyle = pal ? pal.wall : 'rgba(120,170,255,0.4)'; ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(PHYSICS.WALL_LEFT, 0); ctx.lineTo(PHYSICS.WALL_LEFT, H);
     ctx.moveTo(PHYSICS.WALL_RIGHT, 0); ctx.lineTo(PHYSICS.WALL_RIGHT, H);
     ctx.moveTo(0, PHYSICS.WALL_TOP); ctx.lineTo(W, PHYSICS.WALL_TOP);
     ctx.stroke();
 
+    // 词缀「乱流」方向提示
+    if (this.affixWind) {
+      const a = Math.min(1, Math.abs(this.windAccel) / 60);
+      ctx.save();
+      ctx.globalAlpha = 0.2 + a * 0.65;
+      ctx.fillStyle = '#c9a3ff'; ctx.font = 'bold 20px system-ui';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const arrow = this.windAccel >= 0 ? '»»»' : '«««';
+      ctx.fillText(arrow, W / 2, 62);
+      ctx.restore();
+    }
+
     for (const br of this.bricks) br.draw(ctx);
     for (const pu of this.powerups) pu.draw(ctx);
     for (const ls of this.lasers) ls.draw(ctx);
-    this.paddle.draw(ctx, this.time < this.laserUntil);
+    this.paddle.draw(ctx, this.hasLaser);
     for (const b of this.balls) b.draw(ctx);
 
     const stuck = this.balls.find(b => b.stuck);

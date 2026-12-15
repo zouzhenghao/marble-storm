@@ -1,18 +1,23 @@
-/** ui.js — 界面层：HUD + 菜单/暂停/结算/引导/商店/成就/排行榜/设置 */
-import { LEVELS, UPGRADES, BALL_TYPES, ACHIEVEMENTS } from './config.js';
+/** ui.js — 界面层：HUD + 经典菜单/暂停/结算/引导/商店/成就/排行/设置 + 远征（Rogue）全套界面 */
+import {
+  LEVELS, UPGRADES, BALL_TYPES, ACHIEVEMENTS, RELICS, RARITY, META_UPGRADES,
+  ROGUE, NODE_TYPES, AFFIXES,
+} from './config.js';
 import { clamp } from './utils.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const stars = n => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n));
 
 export class UI {
-  constructor({ save, audio, game, input }) {
-    this.save = save; this.audio = audio; this.game = game; this.input = input;
+  constructor({ save, audio, game, input, rogue }) {
+    this.save = save; this.audio = audio; this.game = game; this.input = input; this.rogue = rogue;
     this.root = $('#overlay');
     this.hud = $('#hud');
     this.toastBox = $('#toastBox');
     this.achieveBox = $('#achieveBox');
     this.current = null;
+    this._relicKey = '';
+    this._buffKey = '';
     this._bindStatic();
   }
 
@@ -37,6 +42,17 @@ export class UI {
       achievements: () => this._achievements(),
       leaderboard: () => this._leaderboard(),
       settings: () => this._settings(),
+      // ── 远征 ──
+      rogueHub: () => this._rogueHub(),
+      rogueReward: () => this._rogueReward(data),
+      rogueRoute: () => this._rogueRoute(data),
+      rogueEvent: () => this._rogueEvent(data),
+      rogueShop: () => this._rogueShop(data),
+      rogueCampfire: () => this._rogueCampfire(data),
+      rogueSummary: () => this._rogueSummary(data),
+      metaShop: () => this._metaShop(),
+      relicCodex: () => this._relicCodex(),
+      rogueBoard: () => this._rogueBoard(),
     }[name];
     if (render) { this.root.innerHTML = render(); this._wire(); }
   }
@@ -48,8 +64,9 @@ export class UI {
   }
 
   _act(act, val) {
-    const g = this.game;
+    const g = this.game, rg = this.rogue;
     switch (act) {
+      /* 经典 */
       case 'play': g.startLevel(0, true); break;
       case 'continue': g.startLevel(clamp(this.save.data.unlockedLevel, 0, LEVELS.length - 1), true); break;
       case 'levels': this.show('levelSelect'); break;
@@ -69,7 +86,7 @@ export class UI {
       case 'toggleMusic': this.save.data.settings.music = !this.save.data.settings.music; this.save.save(); this.audio.syncSettings(); this.show('settings'); break;
       case 'toggleShake': this.save.data.settings.shake = !this.save.data.settings.shake; this.save.save(); this.show('settings'); break;
       case 'reset':
-        if (window.confirm('确定要清空全部存档、成就和排行榜吗？此操作不可撤销。')) { this.save.reset(); this.audio.syncSettings(); this.toast('存档已清空', '#ff8fb1'); this.show('menu'); }
+        if (window.confirm('确定要清空全部存档、成就、排行榜和远征进度吗？此操作不可撤销。')) { this.save.reset(); this.audio.syncSettings(); this.toast('存档已清空', '#ff8fb1'); this.show('menu'); }
         break;
       case 'setName': {
         const inp = $('#nameInput'); const v = inp?.value.trim();
@@ -77,26 +94,102 @@ export class UI {
         this.show('settings');
         break;
       }
+
+      /* 远征 */
+      case 'rogueHub': this.show('rogueHub'); break;
+      case 'rogueStart': case 'rogueAgain': rg.startRun(); break;
+      case 'rogueMeta': this.show('metaShop'); break;
+      case 'rogueCodex': this.show('relicCodex'); break;
+      case 'rogueBoard': this.show('rogueBoard'); break;
+      case 'rogueChooseReward': rg.chooseReward(Number(val)); break;
+      case 'rogueSkipReward': rg.skipReward(); break;
+      case 'rogueReroll': rg.rerollReward(); break;
+      case 'rogueRoute': rg.chooseNode(Number(val)); break;
+      case 'rogueEventChoice': rg.eventChoice(Number(val)); break;
+      case 'rogueEventContinue': rg.eventContinue(); break;
+      case 'rogueShopBuy': rg.shopBuy(Number(val)); break;
+      case 'rogueShopLeave': rg.leaveShop(); break;
+      case 'rogueCampfire': rg.campfireChoice(Number(val)); break;
+      case 'buyMeta':
+        if (this.save.buyMeta(val)) { this.audio.play('powerup'); this.toast(`${META_UPGRADES[val].name} 强化成功！`, '#7dffcf'); }
+        else this.toast('星尘不足或已满级', '#ff8fb1');
+        this.show('metaShop');
+        break;
+      case 'abandon':
+        if (window.confirm('确定放弃本次远征吗？将按当前进度结算星尘。')) rg.abandon();
+        break;
     }
   }
+
+  /* ---------------- HUD ---------------- */
 
   updateHud(d) {
     if (this.current !== 'playing') return;
     const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== String(v)) el.textContent = v; };
+    const rogue = d.mode === 'rogue';
     set('hudScore', d.score.toLocaleString());
     set('hudBalls', '♥'.repeat(Math.max(0, d.lives)));
-    set('hudGoals', `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
-    set('hudLevel', `${d.level} · ${d.levelName}`);
+
+    const goldChip = $('#hudGoldChip');
+    const brickChip = $('#hudBrickChip');
+    const bossBox = $('#hudBoss');
+    const relicBox = $('#hudRelics');
+
+    if (rogue) {
+      const nodeName = d.nodeType === 'boss' ? '首领' : d.nodeType === 'elite' ? '精英' : '战斗';
+      set('hudLevel', `第 ${d.floor}/${d.floorMax} 层 · ${nodeName}`);
+      set('hudGold', d.gold);
+      set('hudGoals', `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
+      if (goldChip) goldChip.style.display = '';
+      if (brickChip) brickChip.style.display = d.boss ? 'none' : '';
+      if (relicBox) {
+        const list = d.relics || [];
+        const key = list.map(r => `${r.id}x${r.stacks}`).join(',');
+        if (this._relicKey !== key) {
+          this._relicKey = key;
+          const chips = list.slice(0, 14).map(r => {
+            const def = RELICS[r.id];
+            if (!def) return '';
+            return `<span class="relic-chip" style="--rc:${RARITY[def.rarity].color}" title="${def.name}：${def.desc}">${def.icon}${r.stacks > 1 ? `<i>${r.stacks}</i>` : ''}</span>`;
+          }).join('');
+          const more = list.length > 14 ? `<span class="relic-more">+${list.length - 14}</span>` : '';
+          relicBox.innerHTML = chips + more;
+        }
+      }
+      if (bossBox) {
+        if (d.boss) {
+          bossBox.style.display = 'block';
+          set('hudBossName', d.boss.name + (d.boss.enraged ? ' · 狂暴' : ''));
+          set('hudBossHp', `${d.boss.hp} / ${d.boss.maxHp}`);
+          const fill = $('#hudBossFill'); if (fill) fill.style.width = `${Math.max(0, d.boss.hp / d.boss.maxHp * 100)}%`;
+          bossBox.classList.toggle('enraged', !!d.boss.enraged);
+        } else bossBox.style.display = 'none';
+      }
+    } else {
+      set('hudLevel', `${d.level} · ${d.levelName}`);
+      set('hudGoals', `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
+      if (goldChip) goldChip.style.display = 'none';
+      if (brickChip) brickChip.style.display = '';
+      if (bossBox) bossBox.style.display = 'none';
+      if (relicBox && this._relicKey !== '') { this._relicKey = ''; relicBox.innerHTML = ''; }
+    }
+
     const combo = $('#hudCombo');
     if (combo) { combo.textContent = d.combo >= 2 ? `${d.combo} 连击` : ''; combo.style.opacity = d.combo >= 2 ? '1' : '0'; }
+
     const buffs = $('#hudBuffs');
     if (buffs) {
       let s = '';
       if (d.double > 0) s += `<span class="buff buff-double">×2 ${Math.ceil(d.double)}s</span>`;
       if (d.slow > 0) s += `<span class="buff buff-slow">◷ ${Math.ceil(d.slow)}s</span>`;
-      if (d.laser > 0) s += `<span class="buff buff-ball">⚡ ${Math.ceil(d.laser)}s</span>`;
+      if (d.laserPerm) s += `<span class="buff buff-ball">∞ 弹幕</span>`;
+      else if (d.laser > 0) s += `<span class="buff buff-ball">⚡ ${Math.ceil(d.laser)}s</span>`;
       if (d.expand > 0) s += `<span class="buff buff-double">↔ ${Math.ceil(d.expand)}s</span>`;
-      buffs.innerHTML = s;
+      if (d.shieldLeft > 0) s += `<span class="buff buff-shield">🛡 ${d.shieldLeft}</span>`;
+      if (rogue && d.affixes && d.affixes.length) {
+        s += d.affixes.map(k => `<span class="buff buff-curse" title="${AFFIXES[k].desc}">${AFFIXES[k].icon} ${AFFIXES[k].name}</span>`).join('');
+      }
+      if (this._buffKey !== s) { this._buffKey = s; buffs.innerHTML = s; }
     }
   }
 
@@ -113,18 +206,35 @@ export class UI {
     el.className = 'achieve-pop';
     el.innerHTML = `<span class="ach-ico">${a.icon}</span><div><b>成就解锁</b><div>${a.name} · ${a.desc}</div></div>`;
     this.achieveBox.appendChild(el);
-    this.audio.play('achievement');
     setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 500); }, 3200);
   }
 
-  /* ---------------- 各屏幕模板 ---------------- */
+  /* ---------------- 模板工具 ---------------- */
 
   _header(title, sub) {
     return `<div class="screen-head"><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>`;
   }
 
+  _statusStrip(s) {
+    if (!s) return '';
+    return `<div class="run-strip">
+      <span>🗼 第 <b>${s.floor}</b>/${s.floorMax} 层</span>
+      <span>🪙 <b>${s.gold}</b></span>
+      <span>♥ <b>${s.lives}</b>/${s.maxLives}</span>
+      <span>🏅 <b>${s.score.toLocaleString()}</b></span>
+    </div>`;
+  }
+
+  _relicRow(relics, max = 16) {
+    if (!relics || !relics.length) return '';
+    return `<div class="relic-row">${relics.slice(0, max).map(r => `<span class="relic-chip" style="--rc:${RARITY[r.rarity].color}" title="${r.name}：${r.desc}">${r.icon}${r.stacks > 1 ? `<i>${r.stacks}</i>` : ''}</span>`).join('')}</div>`;
+  }
+
+  /* ---------------- 经典界面 ---------------- */
+
   _menu() {
     const d = this.save.data;
+    const rogueBest = d.rogueBest || {};
     return `<div class="screen menu-screen">
       <div class="logo">
         <div class="logo-orbit"><span>●</span></div>
@@ -139,6 +249,7 @@ export class UI {
       <div class="btn-col">
         <button class="btn btn-primary" data-act="play">▶ 开始游戏</button>
         ${d.unlockedLevel > 0 ? `<button class="btn" data-act="continue">⏩ 从第 ${clamp(d.unlockedLevel + 1, 1, LEVELS.length)} 关继续</button>` : ''}
+        <button class="btn btn-rogue" data-act="rogueHub">🌀 裂隙远征 <em>ROGUE · 最远 ${rogueBest.bestFloor || 0} 层</em></button>
         <button class="btn" data-act="levels">🗺 关卡选择</button>
         <button class="btn" data-act="shop">✨ 技能升级 <em>${this.save.availableStars}★ 可用</em></button>
       </div>
@@ -172,26 +283,33 @@ export class UI {
 
   _tutorial() {
     const types = Object.entries(BALL_TYPES).map(([k, v]) => `<div class="tut-item"><span class="dot" style="background:${v.color};box-shadow:0 0 10px ${v.glow}"></span><div><b>${v.name}</b><small>${v.desc}</small></div></div>`).join('');
-    return `<div class="screen">${this._header('新手引导', '3 分钟上手打砖块')}
+    return `<div class="screen">${this._header('新手引导', '3 分钟上手弹珠风暴')}
       <div class="tut-scroll">
         <div class="tut-card"><b>① 控制挡板</b><p>移动鼠标或手指拖动即可左右移动底部<b>挡板</b>，键盘用 <kbd>←</kbd><kbd>→</kbd> 或 <kbd>A</kbd><kbd>D</kbd> 移动。弹珠落在挡板上会自动弹起。</p></div>
         <div class="tut-card"><b>② 发射与接球</b><p>弹珠开始时吸附在挡板上，<b>点击画面或按 <kbd>空格</kbd></b> 即可发射。用挡板接住弹珠，别让它掉下去——掉落会损失一条生命。</p></div>
-        <div class="tut-card"><b>③ 击碎砖块</b><p>击破全部可破坏砖块即可过关。蓝色普通砖 1 次碎、橙色 2 次、粉色 3 次；<b>灰色钢块</b>无法击碎，只能绕过。绿色星星砖会掉落道具。</p></div>
+        <div class="tut-card"><b>③ 击碎砖块</b><p>击破全部可破坏砖块即可过关。蓝色普通砖 1 次碎、橙色 2 次、粉色 3 次；<b>灰色钢块</b>无法击碎，只能绕过。<b>绿色星星砖</b>必掉道具；<b>橙色炸弹砖</b>碎裂时会引爆周围砖块；<b>黄金砖</b>高分高星币。</p></div>
         <div class="tut-card"><b>④ 角度与连击</b><p>用挡板<b>边缘</b>接球可打出更大反弹角度，掌控方向。弹珠连续击砖不断累积连击，每 3 连击提升倍率，最高 5 倍。剩余生命越多，星级奖励越高。</p></div>
         <div class="tut-card"><b>⑤ 道具与特殊弹</b><div class="tut-grid">${types}</div><p>道具还包括加宽挡板、激光炮、多重弹、慢动作、额外生命与双倍积分。</p></div>
+        <div class="tut-card"><b>⑥ 裂隙远征（Rogue）</b><p>主菜单进入 <b>🌀 裂隙远征</b>：15 层随机路线，每场胜利三选一遗物构筑流派，战斗带随机词缀，第 5 / 10 / 15 层挑战首领赢取传说遗物。失败也能获得<b>星尘</b>，在星尘祭坛永久变强。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
   }
 
   _paused() {
-    return `<div class="screen modal-screen">${this._header('⏸ 游戏暂停', `关卡 ${this.game.levelIndex + 1} · ${this.game.level.name}`)}
-      <div class="pause-stat"><span>当前得分 <b>${this.game.score.toLocaleString()}</b></span><span>剩余生命 <b>${this.game.lives}</b></span></div>
+    const g = this.game;
+    const rogue = g.mode === 'rogue';
+    const stats = rogue
+      ? `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>生命 <b>${g.lives}</b></span></div>
+         ${this._statusStrip(this.rogue.status())}`
+      : `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>剩余生命 <b>${g.lives}</b></span></div>`;
+    return `<div class="screen modal-screen">${this._header('⏸ 游戏暂停', `${rogue ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}` : `关卡 ${g.levelIndex + 1} · ${g.level.name}`}`)}
+      ${stats}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="resume">▶ 继续游戏</button>
-        <button class="btn" data-act="restart">↻ 重新开始本关</button>
+        ${rogue ? '' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
         <button class="btn" data-act="settings">⚙ 设置</button>
-        <button class="btn btn-danger" data-act="menu">⌂ 返回主菜单</button>
+        <button class="btn btn-danger" data-act="${rogue ? 'abandon' : 'menu'}">${rogue ? '🏳 放弃远征' : '⌂ 返回主菜单'}</button>
       </div>
     </div>`;
   }
@@ -266,7 +384,7 @@ export class UI {
       <span class="lb-level">第 ${e.level} 关</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，快去创造第一名吧！</p>';
-    return `<div class="screen">${this._header('📊 本地排行榜', '记录保存在此设备 · TOP 10')}
+    return `<div class="screen">${this._header('📊 本地排行榜', '经典模式 · 记录保存在此设备 · TOP 10')}
       <div class="scroll-list">${items}</div>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
@@ -284,6 +402,232 @@ export class UI {
       </div>
       <button class="btn btn-danger btn-sm" data-act="reset">🗑 清空存档</button>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+    </div>`;
+  }
+
+  /* ---------------- 远征（Rogue）界面 ---------------- */
+
+  _rogueHub() {
+    const d = this.save.data;
+    const best = d.rogueBest || {};
+    const seen = Object.keys(d.relicsSeen || {}).length;
+    const total = Object.keys(RELICS).length;
+    return `<div class="screen rogue-hub">
+      <div class="screen-head"><h1>🌀 裂隙远征</h1><p>ROGUE 模式 · 15 层随机远征 · 遗物构筑 · 每局都不同</p></div>
+      <div class="stat-strip">
+        <div><b>${(best.bestScore || 0).toLocaleString()}</b><small>最高得分</small></div>
+        <div><b>${best.bestFloor || 0}/${ROGUE.FLOORS}</b><small>最深层数</small></div>
+        <div><b>${d.dust || 0} ✨</b><small>可用星尘</small></div>
+      </div>
+      <div class="rogue-rules">
+        选择路线 → 战斗 / 精英 / 事件 / 商店 / 营火 → 击败 3 名首领通关。<br>
+        每场胜利三选一遗物，战斗附带随机词缀；失败也会获得星尘，用来在祭坛永久变强。
+      </div>
+      <div class="btn-col">
+        <button class="btn btn-rogue" data-act="rogueStart">🚀 开始远征</button>
+        <button class="btn" data-act="rogueMeta">✨ 星尘祭坛 <em>${d.dust || 0} 星尘可用</em></button>
+        <button class="btn" data-act="rogueCodex">📖 遗物图鉴 <em>${seen}/${total}</em></button>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm" data-act="rogueBoard">🏆 远征排行</button>
+        <button class="btn btn-sm" data-act="menu">← 主菜单</button>
+      </div>
+      <p class="hint">已通关 ${best.wins || 0} 次 · 已进行 ${best.runs || 0} 次远征 · 每局随机词缀与遗物组合</p>
+    </div>`;
+  }
+
+  _rogueReward(d) {
+    const offers = d.offers || [];
+    const cards = offers.length ? offers.map((r, i) => `<button class="relic-card r-${r.rarity}" data-act="rogueChooseReward" data-val="${i}">
+      <span class="r-ico">${r.icon}</span>
+      <div class="r-body">
+        <b>${r.name}${r.owned ? ` <em>已有 ×${r.owned}</em>` : ''}</b>
+        <small class="r-rar">${RARITY[r.rarity].name}${r.max > 1 ? ` · 可叠至 ${r.max} 层` : ''}</small>
+        <p>${r.desc}</p>
+      </div>
+      <span class="r-pick">选择 ▸</span>
+    </button>`).join('') : '<p class="empty">所有可叠加的遗物都已收集满了！跳过领取星币吧。</p>';
+    return `<div class="screen reward-screen">
+      ${this._header(d.title || '战斗胜利！', d.sub || '选择一件遗物带走')}
+      ${this._statusStrip(d.status)}
+      ${this._relicRow(d.status?.relics)}
+      <div class="scroll-list"><div class="card-grid">${cards}</div></div>
+      <div class="btn-row">
+        ${d.rerolls > 0 ? `<button class="btn btn-sm" data-act="rogueReroll">🎲 刷新（剩 ${d.rerolls} 次）</button>` : ''}
+        <button class="btn btn-sm" data-act="rogueSkipReward">跳过 · 换 ${d.skipGold || 30} 星币</button>
+      </div>
+    </div>`;
+  }
+
+  _rogueRoute(d) {
+    const track = Array.from({ length: ROGUE.FLOORS }, (_, i) => {
+      const f = i + 1;
+      const boss = ROGUE.BOSS_FLOORS.includes(f);
+      const cls = f < d.nextFloor ? 'done' : f === d.nextFloor ? 'now' : '';
+      return `<span class="ft-dot ${cls} ${boss ? 'boss' : ''}" title="第 ${f} 层">${boss ? '👑' : f}</span>`;
+    }).join('');
+    const cards = d.route.map((n, i) => {
+      const aff = n.affixes && n.affixes.length ? `<div class="node-affixes">${n.affixes.map(k => `<span class="affix-tag" style="color:${AFFIXES[k].color}">${AFFIXES[k].icon} ${AFFIXES[k].name}：${AFFIXES[k].desc}</span>`).join('')}</div>` : '';
+      return `<button class="node-card node-${n.type}" data-act="rogueRoute" data-val="${i}">
+        <span class="node-ico">${n.icon}</span>
+        <div class="node-body">
+          <b>${n.name} <small>· 第 ${n.floor} 层</small></b>
+          <p>${n.desc}</p>
+          ${aff}
+        </div>
+        <span class="node-risk">${n.risk}</span>
+      </button>`;
+    }).join('');
+    const boss = ROGUE.BOSS_FLOORS.includes(d.nextFloor);
+    return `<div class="screen">
+      ${this._header(`第 ${d.nextFloor} 层 · 选择路线`, boss ? '首领层：击败首领可获得传说遗物' : '不同路线带来不同的遭遇与奖励')}
+      <div class="floor-track">${track}</div>
+      ${this._statusStrip(d.status)}
+      ${this._relicRow(d.status?.relics)}
+      <div class="scroll-list">${cards}</div>
+    </div>`;
+  }
+
+  _rogueEvent(d) {
+    const ev = d.event;
+    const status = this._statusStrip(d.status);
+    if (d.result) {
+      return `<div class="screen modal-screen">
+        ${this._header(`${ev.icon} ${ev.title}`, '事件结果')}
+        ${status}
+        <div class="event-card"><p>${ev.text}</p></div>
+        <div class="event-result" style="border-color:${d.result.color || '#8fd3ff'}">
+          <b>结果</b><p>${d.result.text}</p>
+        </div>
+        <button class="btn btn-primary" data-act="rogueEventContinue">继续前进 ▶</button>
+      </div>`;
+    }
+    return `<div class="screen modal-screen">
+      ${this._header(`${ev.icon} ${ev.title}`, '裂隙中的随机事件')}
+      ${status}
+      <div class="event-card"><p>${ev.text}</p></div>
+      <div class="event-choices">
+        ${ev.choices.map((c, i) => `<button class="event-choice" data-act="rogueEventChoice" data-val="${i}"><b>${c.label}</b><small>${c.desc}</small></button>`).join('')}
+      </div>
+    </div>`;
+  }
+
+  _rogueShop(d) {
+    const items = d.offers.map((o, i) => {
+      const afford = d.gold >= o.price && !o.sold;
+      const btn = `<button class="btn btn-sm ${afford ? '' : 'disabled'}" ${afford ? `data-act="rogueShopBuy" data-val="${i}"` : 'disabled'}>${o.sold ? '已售出' : `${o.price} 🪙`}</button>`;
+      if (o.kind === 'relic') {
+        const rar = RARITY[o.rarity];
+        return `<div class="shop-item r-${o.rarity} ${o.sold ? 'sold' : ''}">
+          <div class="shop-ico" style="color:${rar.color}">${o.icon}</div>
+          <div class="shop-info"><b>${o.name} <small class="r-rar" style="color:${rar.color}">· ${rar.name}</small></b><small>${o.desc}</small></div>
+          ${btn}
+        </div>`;
+      }
+      return `<div class="shop-item ${o.sold ? 'sold' : ''}">
+        <div class="shop-ico" style="color:${o.color}">${o.icon}</div>
+        <div class="shop-info"><b>${o.name}</b><small>${o.desc}</small></div>
+        ${btn}
+      </div>`;
+    }).join('');
+    return `<div class="screen">
+      ${this._header('🛒 裂隙商店', `持有星币 <b class="gold">${d.gold} 🪙</b> · 每次路过仅此一回`)}
+      ${this._statusStrip(d.status)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn btn-back" data-act="rogueShopLeave">离开商店 ▶</button>
+    </div>`;
+  }
+
+  _rogueCampfire(d) {
+    return `<div class="screen modal-screen">
+      ${this._header('🔥 营火', '短暂的喘息，为下一场战斗做准备')}
+      ${this._statusStrip(d.status)}
+      <div class="event-card"><p>温暖的火焰噼啪作响。你可以在这里恢复生命，或者利用余烬锻造一件遗物。</p></div>
+      <div class="event-choices">
+        <button class="event-choice" data-act="rogueCampfire" data-val="0"><b>😴 休整</b><small>回复 2 点生命</small></button>
+        <button class="event-choice" data-act="rogueCampfire" data-val="1"><b>🔨 锻造</b><small>获得一件随机普通 / 稀有遗物</small></button>
+      </div>
+    </div>`;
+  }
+
+  _rogueSummary(d) {
+    const title = d.victory ? '🏆 远征通关！' : d.reason === 'abandon' ? '🏳 放弃远征' : '💀 远征失败';
+    const sub = d.victory ? '你击败了星渊主宰，征服了整条裂隙' : `止步于第 ${d.floor} 层 · 星尘已入账，下次会更强`;
+    const relics = this._relicRow(d.relics, 20);
+    return `<div class="screen modal-screen">
+      ${this._header(title, sub)}
+      <div class="result-big">
+        <small>本局总分</small><b>${d.score.toLocaleString()}</b>
+        ${d.isRecord ? '<span class="new-record">✨ 新纪录！</span>' : ''}
+      </div>
+      <div class="result-grid">
+        <div><small>抵达层数</small><b>${d.floor}/${d.floorMax}</b></div>
+        <div><small>累计星币</small><b>${d.goldEarned}</b></div>
+        <div><small>遗物收集</small><b>${d.relics.length}</b></div>
+        <div><small>获得星尘</small><b class="gold">+${d.dust} ✨</b></div>
+      </div>
+      ${relics}
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 进入远征排行榜第 ${d.rank + 1} 名！</p>` : ''}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="rogueAgain">🚀 再来一局</button>
+        <button class="btn" data-act="rogueMeta">✨ 星尘祭坛</button>
+        <button class="btn btn-sm" data-act="rogueHub">← 远征大厅</button>
+      </div>
+    </div>`;
+  }
+
+  _metaShop() {
+    const d = this.save.data;
+    const items = Object.entries(META_UPGRADES).map(([key, u]) => {
+      const lv = this.save.metaLevel(key);
+      const maxed = lv >= u.max;
+      const cost = u.cost(lv);
+      const pips = Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? 'on' : ''}"></i>`).join('');
+      const can = !maxed && (d.dust || 0) >= cost;
+      return `<div class="shop-item">
+        <div class="shop-ico">${u.icon}</div>
+        <div class="shop-info"><b>${u.name}</b><small>${u.desc}</small><div class="pips">${pips}</div></div>
+        <button class="btn btn-sm ${can ? '' : 'disabled'}" ${can ? `data-act="buyMeta" data-val="${key}"` : 'disabled'}>${maxed ? '已满级' : `${cost} ✨`}</button>
+      </div>`;
+    }).join('');
+    return `<div class="screen">
+      ${this._header('✨ 星尘祭坛', `持有星尘 <b class="gold">${d.dust || 0} ✨</b> · 永久强化，每局生效`)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn btn-back" data-act="rogueHub">← 返回远征大厅</button>
+    </div>`;
+  }
+
+  _relicCodex() {
+    const seenMap = this.save.data.relicsSeen || {};
+    const groups = ['common', 'rare', 'legendary'].map(rar => {
+      const list = Object.entries(RELICS).filter(([, r]) => r.rarity === rar);
+      const seenN = list.filter(([id]) => seenMap[id]).length;
+      const cards = list.map(([id, r]) => {
+        const seen = !!seenMap[id];
+        return `<div class="codex-item r-${rar} ${seen ? '' : 'unseen'}">
+          <span class="codex-ico">${seen ? r.icon : '❔'}</span>
+          <div><b>${seen ? r.name : '未知遗物'}</b><small>${seen ? r.desc : `在远征中遇见后解锁 · ${RARITY[rar].name}`}</small></div>
+        </div>`;
+      }).join('');
+      return `<div class="codex-group"><h3 style="color:${RARITY[rar].color}">${RARITY[rar].name} · ${seenN}/${list.length}</h3>${cards}</div>`;
+    }).join('');
+    return `<div class="screen">${this._header('📖 遗物图鉴', '在远征中遇见或获得遗物即可解锁图鉴')}
+      <div class="scroll-list">${groups}</div>
+      <button class="btn btn-back" data-act="rogueHub">← 返回远征大厅</button>
+    </div>`;
+  }
+
+  _rogueBoard() {
+    const list = this.save.data.rogueLeaderboard || [];
+    const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
+      <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
+      <span class="lb-name">${e.name}${e.victory ? ' 👑' : ''}</span>
+      <span class="lb-level">第 ${e.floor} 层</span>
+      <span class="lb-score">${e.score.toLocaleString()}</span>
+    </div>`).join('') : '<p class="empty">暂无远征记录，快去开启第一次远征吧！</p>';
+    return `<div class="screen">${this._header('🏆 远征排行榜', '裂隙远征 · 本地记录 · TOP 10')}
+      <div class="scroll-list">${items}</div>
+      <button class="btn btn-back" data-act="rogueHub">← 返回远征大厅</button>
     </div>`;
   }
 }

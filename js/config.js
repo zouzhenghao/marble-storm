@@ -1,5 +1,5 @@
 /**
- * config.js — 全局配置、调参、数据表（打砖块 / Breakout）
+ * config.js — 全局配置、调参、数据表（打砖块 / Breakout + 裂隙远征 Rogue）
  * 所有数值集中在此，便于手感/平衡调校与后续扩展。
  */
 
@@ -9,7 +9,7 @@ export const PHYSICS = {
   BALL_RADIUS: 8,
   BALL_SPEED: 430,        // 恒定速率（打砖块无重力）
   SPEED_PER_LEVEL: 18,
-  SPEED_MAX: 660,
+  SPEED_MAX: 680,
   PADDLE_W: 92,
   PADDLE_H: 14,
   PADDLE_Y: 748,
@@ -52,6 +52,9 @@ export const BRICK_TYPES = {
   hard:   { hp: 3, color: '#ff6f9c', glow: '#d62e6c', score: 260, label: '3' },
   steel:  { hp: Infinity, color: '#7a8797', glow: '#465361', score: 0, label: '▩' },
   power:  { hp: 1, color: '#7dffcf', glow: '#22c98d', score: 140, label: '★' },
+  bomb:   { hp: 1, color: '#ff7a45', glow: '#b3261e', score: 160, label: '✸' },
+  gold:   { hp: 1, color: '#ffd166', glow: '#c98a1a', score: 420, label: '✦', gold: 120 },
+  boss:   { hp: 1, color: '#ff5e8b', glow: '#b3123f', score: 0, label: '' },
 };
 
 /** 道具（打砖块）：从 power 砖掉落，挡板接取 */
@@ -84,10 +87,14 @@ export const ACHIEVEMENTS = [
   { id: 'collector',   name: '收藏家', desc: '累计拾取 10 个道具', icon: '🎁' },
   { id: 'bombKill',    name: '一网打尽', desc: '一次爆炸摧毁 8 块砖', icon: '💥' },
   { id: 'rich',        name: '星光富翁', desc: '累计获得 60 颗星', icon: '🌟' },
+  { id: 'rogueStart',  name: '初入裂隙', desc: '开启一次裂隙远征', icon: '🌀' },
+  { id: 'rogueBoss',   name: '弑核者', desc: '击败一名裂隙首领', icon: '👑' },
+  { id: 'rogueFloor10', name: '裂隙行者', desc: '在远征中抵达第 10 层', icon: '🌌' },
+  { id: 'rogueWin',    name: '星渊征服者', desc: '通关裂隙远征', icon: '🏆' },
 ];
 
 /**
- * 关卡定义。每关通过 `build` 函数生成砖块阵列。
+ * 经典关卡定义。每关通过 `build` 函数生成砖块阵列。
  * lives = 起始生命；speedAdd = 球速增量；tip = 引导提示。
  */
 export const LEVELS = [
@@ -101,30 +108,31 @@ export const LEVELS = [
     tip: '橙色砖块需要撞击 2 次才会碎裂。',
     build(b) {
       b.rect(7, 2, 'normal', 110);
-      b.rect(7, 1, 'tough', 110, 162);
+      b.rect(7, 1, 'tough', 172);
     }
   },
   {
     name: '金字塔', lives: 3, speedAdd: 24,
     tip: '从边缘接球可打出更大的反弹角度，掌控方向。',
-    build(b) { b.pyramid(7, ['hard','tough','normal','normal'], 100); }
+    build(b) { b.pyramid(7, ['hard', 'tough', 'normal', 'normal'], 100); }
   },
   {
     name: '钢铁屏障', lives: 4, speedAdd: 36,
     tip: '灰色钢块无法击碎，只能绕过它击破其他砖块。',
     build(b) {
       b.rect(7, 2, 'normal', 100);
-      b.row(7, 'steel', 152);
-      b.rect(6, 2, 'tough', 204, 6);
+      b.row(5, 'steel', 162);
+      b.rect(6, 2, 'tough', 206);
     }
   },
   {
     name: '宝藏砖阵', lives: 4, speedAdd: 48,
-    tip: '绿色星星砖会掉落道具，用挡板接住它们！',
+    tip: '绿色星星砖会掉落道具，橙色炸弹砖被击碎时会引爆周围！',
     build(b) {
       b.rect(7, 2, 'normal', 100);
-      b.row(7, 'power', 152, 1);
-      b.rect(7, 2, 'tough', 204, 5);
+      b.row(7, 'power', 162, 1);
+      b.rect(7, 2, 'tough', 214);
+      b.pattern(['..G..G..', '...B....'], 276);
     }
   },
   {
@@ -132,7 +140,8 @@ export const LEVELS = [
     tip: '砖块交错排布，寻找缝隙让弹珠深入。',
     build(b) {
       b.stagger(7, 4, 100);
-      b.row(5, 'steel', 100, 1);
+      b.row(5, 'steel', 224, 1);
+      b.pattern(['...B....'], 262);
     }
   },
   {
@@ -140,8 +149,9 @@ export const LEVELS = [
     tip: '坚硬砖块包围核心，用道具和连击突破。',
     build(b) {
       b.border(8, 5, 'hard', 96);
-      b.rect(4, 2, 'normal', 148, 2);
-      b.row(3, 'power', 200, 2);
+      b.rect(4, 2, 'normal', 252);
+      b.row(3, 'power', 314);
+      b.pattern(['...G....'], 352);
     }
   },
   {
@@ -149,9 +159,10 @@ export const LEVELS = [
     tip: '最终关！所有砖块类型齐聚，用连击打出高分。',
     build(b) {
       b.rect(8, 2, 'hard', 92);
-      b.row(8, 'steel', 144, 1);
-      b.rect(7, 2, 'tough', 196);
-      b.row(6, 'power', 248, 2);
+      b.row(6, 'steel', 154);
+      b.rect(7, 2, 'tough', 185);
+      b.row(6, 'power', 247);
+      b.pattern(['..G..G..', '...B....'], 278);
     }
   },
 ];
@@ -161,6 +172,127 @@ export const SCORE = {
   COMBO_STEP: 0.5,
   COMBO_MAX: 5,
   LIFE_BONUS: 400,      // 每剩余生命
+};
+
+/* =========================================================================
+ * 裂隙远征（Rogue 模式）数据表
+ * ========================================================================= */
+
+export const ROGUE = {
+  FLOORS: 15,
+  BOSS_FLOORS: [5, 10, 15],
+  FLOOR_SPEED: 9,       // 每层球速增量
+  ELITE_SPEED: 16,
+  GOLD_PER_BRICK: { normal: 4, tough: 7, hard: 10, power: 9, bomb: 7, gold: 10, guard: 5 },
+  CLEAR_GOLD: f => 20 + f * 3,
+  BOSS_GOLD: 140,
+  SKIP_GOLD: 30,
+};
+
+export const RARITY = {
+  common:    { name: '普通', color: '#8fd3ff', glow: 'rgba(143,211,255,.45)' },
+  rare:      { name: '稀有', color: '#c9a3ff', glow: 'rgba(201,163,255,.5)' },
+  legendary: { name: '传说', color: '#ffd166', glow: 'rgba(255,209,102,.55)' },
+};
+
+/** 遗物：全部效果在 game.js / rogue.js 中实现，描述与实际一致 */
+export const RELICS = {
+  wide:      { name: '宽幅装甲', icon: '↔', rarity: 'common', max: 3, desc: '挡板宽度 +20%（可叠加）' },
+  bounty:    { name: '赏金徽章', icon: '🪙', rarity: 'common', max: 5, desc: '每击碎一块砖额外 +10 星币（可叠加）' },
+  combo:     { name: '连击芯片', icon: '⚡', rarity: 'common', max: 2, desc: '连击倍率每 2 / 1 连击提升一档（可叠加）' },
+  crit:      { name: '暴击透镜', icon: '🎯', rarity: 'common', max: 3, desc: '15% 概率击碎砖块得分 ×3（叠加 +10%）' },
+  lucky:     { name: '四叶星草', icon: '🍀', rarity: 'common', max: 3, desc: '道具掉落概率 +12%（可叠加）' },
+  magnet:    { name: '磁力线圈', icon: '🧲', rarity: 'common', max: 3, desc: '道具下落速度 -30%，并向挡板漂移（可叠加）' },
+  heart:     { name: '纳米修复', icon: '❤', rarity: 'common', max: 2, desc: '每通过一场战斗回复 1 点生命（可叠加）' },
+  laser:     { name: '脉冲模块', icon: '🔫', rarity: 'common', max: 3, desc: '每 5 秒自动发射一轮双发激光（叠加缩短间隔）' },
+  shield:    { name: '相位护盾', icon: '🛡', rarity: 'rare', max: 2, desc: '每场战斗可抵挡 1 次掉球（可叠加）' },
+  bomb:      { name: '爆裂核心', icon: '💣', rarity: 'rare', max: 3, desc: '每累计击碎 8 块砖触发一次爆炸（叠加降至 6 / 4 块）' },
+  fire:      { name: '烈焰涂装', icon: '🔥', rarity: 'rare', max: 3, desc: '每 4 次挡板接球后弹珠附加烈焰（叠加降至 3 / 2 次）' },
+  golden:    { name: '点金术', icon: '🥇', rarity: 'rare', max: 3, desc: '每场战斗 3 块砖变为黄金砖（+120 星币，叠加 +2 块）' },
+  multi:     { name: '分裂囊泡', icon: '🧫', rarity: 'rare', max: 2, desc: '每轮发射额外生成 1 颗弹珠（可叠加）' },
+  vampire:   { name: '星能汲取', icon: '🩸', rarity: 'rare', max: 2, desc: '每场战斗每击碎 30 块砖回复 1 生命（叠加降至 20 块）' },
+  time:      { name: '时间沙漏', icon: '⏳', rarity: 'rare', max: 3, desc: '增益道具持续时间 +40%（叠加 +30%）' },
+  storm:     { name: '星爆王冠', icon: '👑', rarity: 'legendary', max: 1, desc: '单次飞行达成 12 连击时释放全屏冲击波，摧毁所有 1 血砖块（每场一次）' },
+  mirror:    { name: '镜像发射器', icon: '🪞', rarity: 'legendary', max: 1, desc: '每轮发射额外多出 1 颗散射弹珠' },
+  supernova: { name: '超新星核心', icon: '💥', rarity: 'legendary', max: 1, desc: '爆炸范围 +50%，爆炸每摧毁一块砖额外 +8 星币' },
+  infinite:  { name: '无限弹幕', icon: '∞', rarity: 'legendary', max: 1, desc: '激光永久常驻，点击 / 空格随时发射' },
+  phoenix:   { name: '不死鸟之羽', icon: '🪶', rarity: 'legendary', max: 1, desc: '每局一次：生命耗尽时复活并回复 2 点生命' },
+};
+
+/** 战斗词缀：让每一场战斗都不一样 */
+export const AFFIXES = {
+  speed:  { name: '狂乱', icon: '⚡', color: '#ff9f43', desc: '弹珠速度 +12%' },
+  armor:  { name: '铁壁', icon: '🛡', color: '#8fd3ff', desc: '所有砖块生命 +1' },
+  regen:  { name: '再生', icon: '♻', color: '#7dffcf', desc: '每 7 秒复活一块碎砖（限 3 次）' },
+  wind:   { name: '乱流', icon: '🌪', color: '#c9a3ff', desc: '周期性横向气流扰动弹珠' },
+  steel:  { name: '钢铁', icon: '▩', color: '#9aa7b8', desc: '战场额外出现 3~4 块钢块' },
+  narrow: { name: '窄屏', icon: '↔', color: '#ff8fb1', desc: '挡板宽度 -15%' },
+};
+
+export const NODE_TYPES = {
+  battle:   { name: '战斗', icon: '⚔', desc: '一场普通战斗，清除砖块并挑选一件遗物', risk: '低' },
+  elite:    { name: '精英', icon: '💀', desc: '双重词缀的强敌，奖励更丰厚，稀有遗物概率提升', risk: '高' },
+  event:    { name: '事件', icon: '🎲', desc: '未知的际遇，你的选择会影响命运', risk: '未知' },
+  shop:     { name: '商店', icon: '🛒', desc: '用星币购买遗物与生命', risk: '安全' },
+  campfire: { name: '营火', icon: '🔥', desc: '休整回复生命，或锻造获得一件遗物', risk: '安全' },
+  boss:     { name: '首领', icon: '👑', desc: '强大的核心首领，击败后可获得传说遗物', risk: '极高' },
+};
+
+/** 首领：第 5 / 10 / 15 层 */
+export const BOSSES = [
+  {
+    index: 1, name: '熔核守卫', icon: '🔥', color: '#ff7a45', glow: '#b3261e',
+    hp: 26, w: 128, h: 50, coreY: 300, moveSpeed: 1.1, spawnEvery: 9, maxGuards: 4, guardHp: 1,
+    desc: '会横向游走并不断召唤护卫砖，击碎它的核心！',
+    arena: ['T..TT..T', 'NNNNNNNN'],
+  },
+  {
+    index: 2, name: '棱镜母体', icon: '🔮', color: '#c9a3ff', glow: '#6a2fff',
+    hp: 44, w: 140, h: 54, coreY: 306, moveSpeed: 1.5, spawnEvery: 7.5, maxGuards: 6, guardHp: 2, enrageAt: 0.5,
+    desc: '移动更快、护卫更硬，生命降至 50% 时会狂暴。',
+    arena: ['N.NN.NN.', 'TT.TT.TT'],
+  },
+  {
+    index: 3, name: '星渊主宰', icon: '👁', color: '#ff5e8b', glow: '#8f1026',
+    hp: 68, w: 152, h: 58, coreY: 310, moveSpeed: 1.9, spawnEvery: 6.5, maxGuards: 8, guardHp: 2, enrageAt: 0.5,
+    desc: '裂隙的最终主宰，高速游走、护卫成群，50% 生命时狂暴。',
+    arena: ['T.TT.TT.', 'N.NN.NN.'],
+  },
+];
+
+export const ROGUE_ACTS = [
+  { name: '外层裂隙', bg: ['#0b1430', '#14274f', '#0a1024'], wall: 'rgba(120,170,255,0.4)' },
+  { name: '暮光回廊', bg: ['#150f36', '#2a1f63', '#0b0820'], wall: 'rgba(180,150,255,0.45)' },
+  { name: '星渊核心', bg: ['#260b1e', '#481631', '#14060f'], wall: 'rgba(255,120,140,0.45)' },
+];
+
+/**
+ * 远征关卡模板：8 列字符画（N 普通 / T 加固 / H 坚硬 / S 钢 / P 星星 / B 炸弹 / G 黄金 / . 空）
+ */
+export const ROGUE_PATTERNS = [
+  { minFloor: 1, weight: 10, rows: ['NNNNNNNN', 'NNNNNNNN'] },
+  { minFloor: 1, weight: 10, rows: ['TTTTTTTT', 'N......N', 'N......N'] },
+  { minFloor: 2, weight: 10, rows: ['T.T.T.T.', 'N.N.N.N.', 'T.T.T.T.'] },
+  { minFloor: 2, weight: 10, rows: ['TTTTTTTT', '.TTTTTT.', '..NNNN..', '...NN...'] },
+  { minFloor: 3, weight: 10, rows: ['NN..TT..', 'NN..TT..', '..TT..NN', '..TT..NN'] },
+  { minFloor: 3, weight: 10, rows: ['TTTTTTTT', '........', 'NNNNNNNN', '........', 'TTTTTTTT'] },
+  { minFloor: 4, weight: 9, rows: ['...TT...', '..TTTT..', '.TTTTTT.', 'TTTTTTTT', '.TTTTTT.', '..TTTT..', '...TT...'] },
+  { minFloor: 4, weight: 10, rows: ['.NN..NN.', 'NNNNNNNN', 'TTTTTTTT', '.TTTTTT.', '..TTTT..', '...TT...'] },
+  { minFloor: 5, weight: 10, rows: ['HHHHHHHH', 'H......H', 'H.PPPP.H', 'H......H', '.HH..HH.'] },
+  { minFloor: 5, weight: 10, rows: ['TT..TT..', 'TT..TT..', '..TT..TT', '..TT..TT', 'TT..TT..', 'TT..TT..'] },
+  { minFloor: 6, weight: 9, rows: ['HH.HH.HH', 'T..TT..T', 'T..TT..T', 'HH.HH.HH'] },
+  { minFloor: 7, weight: 9, rows: ['TTTTTTTT', 'T......T', 'T.HHHH.T', 'T......T', 'TTT..TTT'] },
+  { minFloor: 8, weight: 9, rows: ['.H.HH.H.', 'HTHTTTHT', 'HTHTTTHT', '.H.HH.H.'] },
+];
+
+/** 星尘祭坛：永久强化（存档持久化，每局生效） */
+export const META_UPGRADES = {
+  vigor:   { name: '坚韧体魄', icon: '❤', desc: '远征起始生命 +1', max: 2, cost: l => [40, 90][l] },
+  purse:   { name: '星币钱袋', icon: '🪙', desc: '远征起始星币 +30', max: 3, cost: l => [25, 55, 90][l] },
+  reroll:  { name: '命运重掷', icon: '🎲', desc: '遗物奖励可刷新次数 +1', max: 2, cost: l => [35, 80][l] },
+  fortune: { name: '星运眷顾', icon: '🍀', desc: '稀有遗物出现概率 +15%', max: 3, cost: l => [30, 60, 100][l] },
+  vault:   { name: '传家宝箱', icon: '🎁', desc: '开局随机获得 1 件普通遗物', max: 1, cost: l => [95][l] },
+  revive:  { name: '星尘祝福', icon: '🕊', desc: '每局首次生命耗尽时复活并回复 1 生命', max: 1, cost: l => [140][l] },
 };
 
 export const STORAGE_KEY = 'marble_storm_save_v2';

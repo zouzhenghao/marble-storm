@@ -117,6 +117,19 @@ export class AudioManager {
       case 'portal':
         this.tone({ type: 'sine', freq: 900, to: 240, dur: 0.25, vol: 0.16 });
         break;
+      case 'laser':
+        this.tone({ type: 'square', freq: 920, to: 300, dur: 0.09, vol: 0.1 });
+        break;
+      case 'relic':
+        [523, 784, 1047].forEach((f, i) => this.tone({ type: 'triangle', freq: f, dur: 0.26, vol: 0.18, when: i * 0.08 }));
+        break;
+      case 'bossHit':
+        this.tone({ type: 'sawtooth', freq: 130, to: 70, dur: 0.12, vol: 0.2 });
+        this.noise({ dur: 0.1, vol: 0.14, filterFreq: 900 });
+        break;
+      case 'shield':
+        this.tone({ type: 'sine', freq: 520, to: 980, dur: 0.2, vol: 0.18 });
+        break;
       default: break;
     }
   }
