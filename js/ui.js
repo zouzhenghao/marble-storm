@@ -196,6 +196,7 @@ export class UI {
       let s = '';
       if (d.double > 0) s += `<span class="buff buff-double">×2 ${Math.ceil(d.double)}s</span>`;
       if (d.slow > 0) s += `<span class="buff buff-slow">◷ ${Math.ceil(d.slow)}s</span>`;
+      if (d.brake > 0) s += `<span class="buff buff-slow">⏬ ${Math.ceil(d.brake)}s</span>`;
       if (d.laserPerm) s += `<span class="buff buff-ball">∞ 弹幕</span>`;
       else if (d.laser > 0) s += `<span class="buff buff-ball">⚡ ${Math.ceil(d.laser)}s</span>`;
       if (d.expand > 0) s += `<span class="buff buff-double">↔ ${Math.ceil(d.expand)}s</span>`;

@@ -40,6 +40,7 @@ export class Game {
     this.ballSpeed = PHYSICS.BALL_SPEED;
     this.expandUntil = 0; this.laserUntil = 0;
     this.doubleUntil = 0; this.slowUntil = 0;
+    this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.laserTimer = 0;
     this.launchAngle = -0.28;
@@ -112,7 +113,7 @@ export class Game {
     this.levelScore = 0;
     this.maxCombo = 0;
     this.lostThisLevel = 0;
-    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0;
     this.laserTimer = 0;
@@ -166,7 +167,7 @@ export class Game {
     this.levelScore = 0;
     this.maxCombo = 0;
     this.lostThisLevel = 0;
-    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0; this.laserTimer = 0;
 
@@ -224,14 +225,15 @@ export class Game {
     const spawnEvery = Math.max(FALL.SPAWN_MIN, FALL.SPAWN_BASE - (this.wave - 1) * FALL.SPAWN_STEP);
     const totalRows = FALL.ROWS_BASE + this.wave - 1;
     this.fall = { speed, spawnEvery, spawned: 0, totalRows, timer: spawnEvery, builder: new FallBuilder({ wave: this.wave }) };
+    this._fallWarned = false;
     this.bricks = [];
     for (let i = 0; i < Math.min(FALL.START_ROWS, totalRows); i++) this._fallSpawnRow(110 - i * 34);
 
     this.livesPerLevel = Math.max(1, this.lives);
-    this.ballSpeed = PHYSICS.BALL_SPEED + Math.min(90, (this.wave - 1) * 6);
+    this.ballSpeed = PHYSICS.BALL_SPEED + 40 + Math.min(90, (this.wave - 1) * 6);
     this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
     this.brickTotal = 0; this.bricksLeft = 0;
-    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0; this.laserTimer = 0;
 
@@ -266,11 +268,16 @@ export class Game {
   _updateFall(dt) {
     const f = this.fall;
     if (!f || this.state !== 'playing') return;
+    const factor = this.time < this.brakeUntil ? 0.5 : 1;
     let lowest = 0;
     for (const br of this.bricks) {
       if (!br.alive) continue;
-      br.y += f.speed * dt;
+      br.y += f.speed * factor * dt;
       if (br.y + br.h / 2 > lowest) lowest = br.y + br.h / 2;
+    }
+    if (!this._fallWarned && lowest >= FALL.LIMIT_Y - 110) {
+      this._fallWarned = true;
+      this.on.toast?.('⚠ 砖块逼近失败线！接住「⏬ 缓降力场」可以减速', '#ff5e6c', 2600);
     }
     if (lowest >= FALL.LIMIT_Y) {
       this.on.toast?.('☄ 防线失守！砖块触及底线', '#ff5e6c', 2400);
@@ -354,7 +361,7 @@ export class Game {
     const baseSpeed = PHYSICS.BALL_SPEED + Math.min(120, (floor - 1) * ROGUE.FLOOR_SPEED) + (nodeType === 'elite' ? ROGUE.ELITE_SPEED : 0);
     this.ballSpeed = Math.min(PHYSICS.SPEED_MAX, baseSpeed * (affixes.includes('speed') ? 1.12 : 1));
     this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
-    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0; this.laserTimer = 0;
     this.paddle = new Paddle();
@@ -685,7 +692,8 @@ export class Game {
   _dropPowerup(x, y, force = false) {
     if (!force && this.powerups.length >= 7) return;
     if (this.powerups.length >= 10) return;
-    this.powerups.push(new PowerUp(x, y, pick(Object.keys(POWERUPS))));
+    const pool = Object.keys(POWERUPS).filter(k => this.mode === 'fall' || k !== 'brake');
+    this.powerups.push(new PowerUp(x, y, pick(pool)));
   }
 
   _hitBrick(br, ball, byLaser) {
@@ -945,6 +953,13 @@ export class Game {
         this.nextBallType = 'fire';
         for (const b of this.balls) if (!b.stuck) b.type = 'fire';
         this.on.toast?.('★ 烈焰弹装填！', def.color); break;
+      case 'brake': {
+        const d = dur(8);
+        this.brakeUntil = this.time + d;
+        this._fallWarned = false;
+        this.on.toast?.(`⏬ 缓降力场：砖块下压减半 ${d} 秒`, def.color);
+        break;
+      }
     }
     this.save.save();
   }
@@ -1169,6 +1184,7 @@ export class Game {
       bricksLeft: this.bricksLeft, brickTotal: this.brickTotal, combo,
       double: Math.max(0, this.doubleUntil - this.time),
       slow: Math.max(0, this.slowUntil - this.time),
+      brake: Math.max(0, this.brakeUntil - this.time),
       laser: Math.max(0, this.laserUntil - this.time),
       laserPerm: !!(this.mode === 'rogue' && this.relic && this.relic.infinite),
       expand: Math.max(0, this.expandUntil - this.time),
@@ -1250,6 +1266,11 @@ export class Game {
       ctx.globalAlpha = 0.7;
       ctx.fillStyle = ctx.strokeStyle; ctx.font = 'bold 11px system-ui';
       ctx.textAlign = 'right'; ctx.fillText('☄ 失败线', PHYSICS.WALL_RIGHT - 6, FALL.LIMIT_Y - 8);
+      if (this.time < this.brakeUntil) {
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = '#9ad9ff'; ctx.font = 'bold 13px system-ui';
+        ctx.textAlign = 'left'; ctx.fillText(`⏬ 缓降力场 ${Math.ceil(this.brakeUntil - this.time)}s`, PHYSICS.WALL_LEFT + 8, FALL.LIMIT_Y - 8);
+      }
       ctx.restore();
     }
 

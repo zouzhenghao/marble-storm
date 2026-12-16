@@ -482,7 +482,7 @@ export class AssistManager {
     const p = g.paddle;
     const half = p.w / 2;
     const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
-    const worth = { extraLife: 7, multi: 4.6, laser: 4.2, double: 3.8, expand: 3.4, fire: 3.2, slow: 3.2 };
+    const worth = { extraLife: 7, multi: 4.6, laser: 4.2, double: 3.8, expand: 3.4, fire: 3.2, slow: 3.2, brake: g.mode === 'fall' ? 5.4 : 0 };
     let best = null;
     for (const pu of g.powerups) {
       if (!pu.alive || pu.y > state.paddleY + 24) continue;

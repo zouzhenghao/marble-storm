@@ -68,6 +68,7 @@ export const POWERUPS = {
   extraLife: { name: '额外生命', icon: '♥', color: '#7dffcf', desc: '+1 生命' },
   double:    { name: '双倍积分', icon: '×2', color: '#ffa8d4', desc: '12 秒双倍得分' },
   fire:      { name: '烈焰弹', icon: '★', color: '#ff9f43', desc: '下一颗烈焰弹' },
+  brake:     { name: '缓降力场', icon: '⏬', color: '#9ad9ff', desc: '砖块下压速度减半 8 秒（陨落防线专属）' },
 };
 
 export const UPGRADES = {
@@ -242,13 +243,13 @@ export const FALL = {
   MAX_LIVES: 9,
   LIMIT_Y: 662,          // 砖块底边触及此线即失败（挡板在 748，留约 86px 反应区）
   WARN_Y: 330,           // 战术核心的威胁优先线
-  SPEED_BASE: 15,        // 第一波下压速度 px/s
-  SPEED_STEP: 2.2,
-  SPEED_MAX: 46,
-  SPAWN_BASE: 6.4,       // 新行生成间隔（秒）
-  SPAWN_STEP: 0.3,
-  SPAWN_MIN: 3.2,
-  ROWS_BASE: 5,          // 每波生成的行数（随波次 +1）
+  SPEED_BASE: 9,         // 第一波下压速度 px/s（前几波留出清场时间）
+  SPEED_STEP: 1.6,
+  SPEED_MAX: 36,
+  SPAWN_BASE: 9.0,       // 新行生成间隔（秒）
+  SPAWN_STEP: 0.35,
+  SPAWN_MIN: 4.5,
+  ROWS_BASE: 3,          // 每波生成的行数（随波次 +1）
   START_ROWS: 2,
   WAVE_BONUS: w => 300 + w * 100,
   STAR_EVERY: 3,

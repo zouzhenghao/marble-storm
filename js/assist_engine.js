@@ -85,7 +85,7 @@ export function readState(game) {
     })),
     bossAi,
     fall: game.mode === 'fall' && game.fall ? {
-      speed: game.fall.speed,
+      speed: game.fall.speed * (game.time < game.brakeUntil ? 0.5 : 1),
       warnY: FALL.WARN_Y,
       limitY: FALL.LIMIT_Y,
       spawned: game.fall.spawned,
