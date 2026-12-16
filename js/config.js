@@ -101,6 +101,7 @@ export const ACHIEVEMENTS = [
   { id: 'fallClear',   name: '守住底线', desc: '通过陨落防线的第 1 波', icon: '🛡' },
   { id: 'fall10',      name: '钢铁防线', desc: '在陨落防线中抵达第 10 波', icon: '☄' },
   { id: 'fallSweep',   name: '清行大师', desc: '陨落防线单局整行清除 3 次', icon: '🧹' },
+  { id: 'spiral',      name: '螺旋破局', desc: '通过经典第 11 关「双螺旋」', icon: '🌀' },
 ];
 
 /**
@@ -201,6 +202,36 @@ export const LEVELS = [
         '..G..G..',
       ], 96);
       b.row(3, 'steel', 270);
+    }
+  },
+  {
+    name: '双螺旋', lives: 5, speedAdd: 118,
+    tip: '新试炼：钢骨螺旋包裹炸弹核心，顺着缝隙让弹珠盘旋而入。',
+    build(b) {
+      b.pattern([
+        'S.TTNNTT.S',
+        '.S.NNPPNN.S',
+        'N.S.TTTT.S.N',
+        '.N.S.BB.S.N.',
+        '..N.S..S.N..',
+        '...N.GG.N...',
+      ], 92);
+    }
+  },
+  {
+    name: '星渊之心', lives: 6, speedAdd: 128,
+    tip: '终焉试炼：坚硬穹顶层叠，黄金之心深藏，引爆炸弹连锁撕开防线。',
+    build(b) {
+      b.pattern([
+        '.HHHHHHHH.',
+        'H.TTTTTT.H',
+        '.T.BBBB.T.',
+        'T.B.GG.B.T',
+        '.T.BBBB.T.',
+        'H.TTTTTT.H',
+        '..PP..PP..',
+      ], 88);
+      b.row(2, 'steel', 300, 1);
     }
   },
 ];

@@ -496,6 +496,70 @@ export function planFlight(state, ball, opts = {}) {
 }
 
 /**
+ * 多球协同接球规划：挡板一次只能位于一处，需综合所有即将落地的球，
+ * 选一个能“接住最多且反弹收益最高”的挡板位，而不是只优化单颗主球。
+ *
+ * 对候选挡板位 px：
+ *   · 逐球判断是否落在其覆盖范围（与 collidePaddle 判定一致）
+ *   · 接住的球按 (landing.x - px)/half 反算反弹角并推演击砖收益
+ *   · 对最早落地却接不住的球给掉球惩罚（真实战斗中掉球会减少火力）
+ * @param {object} state readState() 快照
+ * @param {Array} balls 飞行中的球（已带落点信息时可传 infos）
+ * @param {Array} infos [{ ball, res }]（res 为 simShot 到落点的结果）
+ * @param {object} opts { strategy, depth, samples }
+ */
+export function planMultiCatch(state, infos, opts = {}) {
+  const strat = STRATEGIES[opts.strategy] || STRATEGIES.smart;
+  const half = state.paddleW / 2;
+  const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
+  const landers = infos.filter(f => f.res && f.res.end === 'landing' && f.res.landing);
+  if (!landers.length) return null;
+
+  const tMin = Math.min(...landers.map(f => f.res.landing.t));
+  const r = opts.r || R;
+  const maxAngle = state.maxAngle;
+  const speed = state.speed;
+  const samples = opts.samples || 24;
+  const reach = r + half - 2; // 与 collidePaddle 的 |ball.x - paddle.x| <= half+r 一致
+
+  let best = null;
+  for (let i = 0; i <= samples; i++) {
+    const px = padMin + (padMax - padMin) * (i / samples);
+    let value = 0, caught = 0, missedEarly = 0, misses = 0;
+    const catches = [];
+    for (const f of landers) {
+      const L = f.res.landing;
+      const canCatch = Math.abs(L.x - px) <= reach;
+      if (!canCatch) {
+        misses++;
+        // 越早落地却接不住，惩罚越重（掉球即损失后续火力）
+        if (L.t <= tMin + 0.25) missedEarly += (0.35 - Math.min(0.35, L.t)) + 0.1;
+        continue;
+      }
+      caught++;
+      const act = clamp((L.x - px) / half, -1, 1);
+      const ang = act * maxAngle;
+      const start = {
+        x: L.x, y: L.y,
+        vx: Math.sin(ang) * speed, vy: -Math.cos(ang) * speed,
+        r, type: f.ball.type || 'normal', combo: f.ball.combo || 0,
+      };
+      const rr = simShot(state, start, {
+        bricks: state.bricks.map(b => ({ ...b })), record: false, step: ROUGH_STEP,
+      });
+      const rv = shotValue(rr, strat);
+      value += rv;
+      catches.push({ id: f.ball.id, offset: act, res: rr, value: rv });
+    }
+    // 覆盖奖励：多球时“保住火力”优先于单球反弹收益——漏球会永久损失后续输出。
+    // 权重需大于单球反弹价值差（可达数百），否则会被高收益单球位带偏而放弃覆盖。
+    const total = value + caught * 520 + caught * caught * 260 - missedEarly * 420;
+    if (!best || total > best.total) best = { paddleX: px, caught, misses, total, value, catches };
+  }
+  return best;
+}
+
+/**
  * 弹珠吸附在挡板上：搜索最佳发射位，并（可选）向前推演 1~2 杆。
  * @param {object} state readState() 快照
  * @param {Array} stuck  [{ type, r }]（多颗吸附弹珠时按发射时的横向偏移/角度展开）

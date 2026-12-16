@@ -1135,6 +1135,7 @@ export class Game {
     this._unlock('clear1');
     if (this.levelIndex >= 4) this._unlock('clear5');
     if (this.levelIndex >= 7) this._unlock('clear8');
+    if (this.levelIndex >= 10) this._unlock('spiral');
     if (this.levelIndex >= LEVELS.length - 1) this._unlock('clearAll');
     if (this.lostThisLevel === 0) this._unlock('perfect');
     if (this.save.data.totalStars >= 60) this._unlock('rich');

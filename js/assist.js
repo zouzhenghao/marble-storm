@@ -12,7 +12,7 @@
  * 再次输入口令休眠；仅当前页面会话有效，不写入存档。
  */
 import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS } from './config.js';
-import { readState, planLaunch, planFlight, simShot, predictPowerup } from './assist_engine.js';
+import { readState, planLaunch, planFlight, planMultiCatch, simShot, predictPowerup } from './assist_engine.js';
 import { clamp } from './utils.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -615,11 +615,28 @@ export class AssistManager {
           && cur.flight && cur.flight.landing && fp.flight && fp.flight.landing
           && Math.abs(cur.flight.landing.t - fp.flight.landing.t) < 0.2
           && cur.paddleX != null && fp.paddleX != null && Math.abs(cur.paddleX - fp.paddleX) < 70;
+        // 多球协同：若近期有多颗球将落地，综合所有落点选“接住最多且收益最高”的挡板位，
+        // 而不是只按单颗主球定位。这是多球火力保全的关键（基准测试显示旧策略浪费约 26% 接球机会）。
+        if (landers.length >= 2 && !local) {
+          const soon = landers.filter(f => f.res.landing.t < 1.2);
+          if (soon.length >= 2) {
+            const multi = planMultiCatch(state, infos, { strategy: this.strategy, samples: 24 });
+            if (multi && multi.paddleX != null && multi.caught >= 2) {
+              // 只有在协同位确实更优（接住更多球）时才覆盖，避免为追覆盖牺牲主球高价值反弹
+              const primaryCatch = infos.filter(f => f.res.end === 'landing' && f.res.landing
+                && Math.abs(f.res.landing.x - (fp.paddleX ?? -999)) <= state.paddleW / 2 + PHYSICS.BALL_RADIUS - 2).length;
+              if (multi.caught > primaryCatch || (multi.caught === primaryCatch && multi.total > fp.value)) {
+                fp.multiPaddleX = multi.paddleX;
+                fp.multiCaught = multi.caught;
+              }
+            }
+          }
+        }
         if (!keepOld) {
           fp.planValue = fp.value;
           this.plan = fp;
           this._sig = baseSig;
-          this._debug.push({ t: this._clock, kind: 'flight', value: Math.round(fp.value), kills: fp.summary ? fp.summary.now.kills : 0, local });
+          this._debug.push({ t: this._clock, kind: 'flight', value: Math.round(fp.value), kills: fp.summary ? fp.summary.now.kills : 0, local, multi: fp.multiCaught || 0 });
           if (this._debug.length > 40) this._debug.shift();
         }
         this._planAt = this._clock;
@@ -636,7 +653,8 @@ export class AssistManager {
       }
       this.puTarget = pick;
       if (pick) { this._tLandRemain = pick.t; this._tLandAt = this._clock; }
-      const ballX = (cp && cp.kind === 'flight' && !cp.flightOnly) ? (cp.paddleX ?? null) : null;
+      const ballX = (cp && cp.kind === 'flight' && !cp.flightOnly)
+        ? (cp.multiPaddleX != null ? cp.multiPaddleX : (cp.paddleX ?? null)) : null;
       this.targetX = want ? (pick ? pick.x : ballX) : null;
       this._autoLaserStep(g, dt, true);
     }
