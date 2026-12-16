@@ -86,6 +86,7 @@ export function readState(game) {
     bossAi,
     fall: game.mode === 'fall' && game.fall ? {
       speed: game.fall.speed * (game.time < game.brakeUntil ? 0.5 : 1),
+      topY: FALL.TOP_Y,
       warnY: FALL.WARN_Y,
       limitY: FALL.LIMIT_Y,
       spawned: game.fall.spawned,
@@ -171,6 +172,15 @@ export function simShot(state, start, opts = {}) {
     marks: record ? [] : null,
   };
 
+  // 陨落防线：锁定当前最靠下的“可击破”砖块作为头号清剿目标。
+  // 钢块打不掉且同样会触底判负，故不计入目标，只由 failed 判定负责规避。
+  let priorityId = -1, lowestBottom = -Infinity;
+  for (const b0 of bricks) {
+    if (!b0.alive || b0.steel || b0.isBoss || b0.guard) continue;
+    const bot = b0.y + b0.h / 2;
+    if (bot > lowestBottom) { lowestBottom = bot; priorityId = b0.id; }
+  }
+
   let bossRef = null;
   if (state.bossAi) bossRef = bricks.find(b => b.id === state.bossAi.id) || null;
   const paddleTop = state.paddleY - state.paddleH / 2;
@@ -208,9 +218,15 @@ export function simShot(state, start, opts = {}) {
     res.gold += goldOf(br, state);
     if (viaExplosion && state.rogue && state.relic.supernova) res.gold += 8;
     if (state.fall) {
-      const urgency = clamp((br.y - state.fall.warnY) / Math.max(1, state.fall.limitY - state.fall.warnY), 0, 1);
-      res.threatW += 1 + urgency * 4;
-      if (urgency > 0.5) res.threatKills++;
+      const f = state.fall;
+      // 深度梯度：以砖块底边为准，从战场顶部到失败线连续加权，越靠下越优先清。
+      const depth = clamp((br.y + br.h / 2 - f.topY) / Math.max(1, f.limitY - f.topY), 0, 1);
+      // 警戒线以下二次放大：越接近失守越不惜代价清除。
+      const danger = clamp((br.y + br.h / 2 - f.warnY) / Math.max(1, f.limitY - f.warnY), 0, 1);
+      // 头号目标（当前最低可击破砖）额外加权，确保 AI 先打最下面那块。
+      const isPriority = br.id === priorityId ? 1 : 0;
+      res.threatW += 0.6 + depth * 4.5 + danger * danger * 5 + isPriority * 3;
+      if (depth > 0.45 || danger > 0.3 || isPriority) res.threatKills++;
     }
     mark(br.x, br.y, viaExplosion ? 'boomKill' : 'kill');
   };
@@ -335,7 +351,7 @@ export function simShot(state, start, opts = {}) {
 function shotValue(res, strat) {
   let v = res.score * strat.score + res.killW * strat.kill + res.gold * strat.gold
     + res.bossDmg * strat.boss + res.comboMax * strat.combo;
-  if (res.threatW) v += res.threatW * (strat.threat || 200); // 陨落防线：越接近失败线的砖越优先
+  if (res.threatW) v += res.threatW * (strat.threat || 200); // 陨落防线：越靠下（尤其最低块）越优先清
   if (res.bossKilled) v += strat.bossKill;
   if (res.cleared) v += strat.clear;
   if (res.failed) v -= 1e6;                                  // 这一杆期间失守：直接淘汰

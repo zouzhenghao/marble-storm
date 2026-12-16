@@ -243,7 +243,8 @@ export const FALL = {
   START_LIVES: 3,
   MAX_LIVES: 9,
   LIMIT_Y: 662,          // 砖块底边触及此线即失败（挡板在 748，留约 86px 反应区）
-  WARN_Y: 330,           // 战术核心的威胁优先线
+  WARN_Y: 330,           // 战术核心的威胁加速线（进入后权重二次放大）
+  TOP_Y: 96,             // 砖阵顶部参考线：AI 威胁深度归一化起点（越靠下越优先清）
   SPEED_BASE: 9,         // 第一波下压速度 px/s（前几波留出清场时间）
   SPEED_STEP: 1.6,
   SPEED_MAX: 36,
