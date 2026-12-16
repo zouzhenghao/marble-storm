@@ -224,15 +224,15 @@ export class Game {
     const speed = Math.min(FALL.SPEED_MAX, FALL.SPEED_BASE + (this.wave - 1) * FALL.SPEED_STEP);
     const spawnEvery = Math.max(FALL.SPAWN_MIN, FALL.SPAWN_BASE - (this.wave - 1) * FALL.SPAWN_STEP);
     const totalRows = FALL.ROWS_BASE + this.wave - 1;
-    this.fall = { speed, spawnEvery, spawned: 0, totalRows, timer: spawnEvery, builder: new FallBuilder({ wave: this.wave }) };
+    this.fall = { speed, spawnEvery, spawned: 0, totalRows, timer: spawnEvery, sweeps: 0, rowCounts: {}, builder: new FallBuilder({ wave: this.wave }) };
     this._fallWarned = false;
+    this.brickTotal = 0; this.bricksLeft = 0;
     this.bricks = [];
     for (let i = 0; i < Math.min(FALL.START_ROWS, totalRows); i++) this._fallSpawnRow(110 - i * 34);
 
     this.livesPerLevel = Math.max(1, this.lives);
     this.ballSpeed = PHYSICS.BALL_SPEED + 40 + Math.min(90, (this.wave - 1) * 6);
     this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
-    this.brickTotal = 0; this.bricksLeft = 0;
     this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';
     this.time = 0; this.laserTimer = 0;
@@ -259,8 +259,15 @@ export class Game {
     const minY = alive.length ? Math.min(...alive.map(b => b.y)) : 140;
     const y = Math.min(top, minY - 32);
     const added = f.builder.buildRow(Math.max(50, y));
+    const rowId = f.spawned + 1;
+    if (!f.rowCounts) f.rowCounts = {};
+    f.rowCounts[rowId] = 0;
+    for (const br of added) {
+      br.rowId = rowId;
+      br._rowCounted = true;
+      if (br.type !== 'steel') { this.brickTotal++; f.rowCounts[rowId]++; }
+    }
     this.bricks.push(...added);
-    for (const br of added) if (br.type !== 'steel') this.brickTotal++;
     this.bricksLeft = this.bricks.filter(b => b.alive && b.type !== 'steel').length;
     f.spawned++;
   }
@@ -291,6 +298,36 @@ export class Game {
       this._fallSpawnRow(100);
       this.on.toast?.(`☄ 新砖块降临（${f.spawned}/${f.totalRows}）`, '#ffd166', 1200);
     }
+    this.emitHud();
+  }
+
+  /** 统一登记防线砖块被摧毁：用于「整行清除」判定，所有销毁路径都要调用 */
+  _fallBrickDestroyed(br) {
+    const f = this.fall;
+    if (this.mode !== 'fall' || !f || br.rowId == null || br._rowCounted === false) return;
+    const counts = f.rowCounts || (f.rowCounts = {});
+    if (!(br.rowId in counts)) return;
+    br._rowCounted = false;
+    counts[br.rowId]--;
+    if (counts[br.rowId] <= 0) {
+      delete counts[br.rowId];
+      this._fallRowSwept(br.rowId);
+    }
+  }
+
+  /** 一整行被清空：奖励、反馈与成就 */
+  _fallRowSwept(rowId) {
+    if (this.state !== 'playing' || !this.fall) return;
+    const bonus = Math.round((120 + this.wave * 30) * this.rewardMul);
+    this.score += bonus;
+    this.levelScore += bonus;
+    this.fall.sweeps++;
+    this.audio.play('win');
+    this.fx.text(VIEW.W / 2, 230, `🧹 第 ${rowId} 行清空 +${bonus}`, { color: '#ffd166', size: 16, life: 1.2 });
+    this.fx.ring(VIEW.W / 2, 250, '#ffd166', { maxR: 190, width: 4, life: 0.55 });
+    this.fx.screenFlash('#ffd166', 0.2);
+    if (this.fall.sweeps >= 3) this._unlock('fallSweep');
+    this.on.toast?.(`🧹 整行清除！本局已清空 ${this.fall.sweeps} 行`, '#ffd166', 1500);
     this.emitHud();
   }
 
@@ -743,6 +780,7 @@ export class Game {
 
     // 击碎
     br.alive = false;
+    this._fallBrickDestroyed(br);
     if (!br.guard) this.bricksLeft--;
     if (ball) { ball.combo++; this.maxCombo = Math.max(this.maxCombo, ball.combo); }
     this.audio.play('goal', { combo: ball ? ball.combo : 1 });
@@ -849,6 +887,7 @@ export class Game {
     for (const b of this.bricks) {
       if (!b.alive || b.isBoss || b.type === 'steel' || b.hp > 1) continue;
       b.alive = false;
+      this._fallBrickDestroyed(b);
       if (!b.guard) this.bricksLeft--;
       n++;
       this._scoreBrick(b, ball);
@@ -889,6 +928,7 @@ export class Game {
       if (br.type === 'steel') continue;
       if (d >= R) continue;
       br.alive = false;
+      this._fallBrickDestroyed(br);
       if (!br.guard) this.bricksLeft--;
       killed++;
       if (ball) ball.combo++;
@@ -1271,6 +1311,18 @@ export class Game {
         ctx.fillStyle = '#9ad9ff'; ctx.font = 'bold 13px system-ui';
         ctx.textAlign = 'left'; ctx.fillText(`⏬ 缓降力场 ${Math.ceil(this.brakeUntil - this.time)}s`, PHYSICS.WALL_LEFT + 8, FALL.LIMIT_Y - 8);
       }
+      // 下一行生成倒计时：让玩家能安排清场节奏
+      if (this.fall && this.fall.spawned < this.fall.totalRows) {
+        const w = PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT;
+        const p = clamp(1 - this.fall.timer / this.fall.spawnEvery, 0, 1);
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(PHYSICS.WALL_LEFT, FALL.LIMIT_Y + 12, w, 5);
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(PHYSICS.WALL_LEFT, FALL.LIMIT_Y + 12, w * p, 5);
+        ctx.font = '10px system-ui'; ctx.fillStyle = '#93a9cc';
+        ctx.textAlign = 'right'; ctx.fillText(`下一行 ${Math.ceil(this.fall.timer)}s`, PHYSICS.WALL_RIGHT - 6, FALL.LIMIT_Y + 27);
+      }
       ctx.restore();
     }
 
@@ -1333,6 +1385,7 @@ export class Game {
     for (const br of this.bricks) {
       if (!br.alive || br.type === 'steel') continue;
       br.alive = false;
+      this._fallBrickDestroyed(br);
       if (!br.guard) this.bricksLeft = Math.max(0, this.bricksLeft - 1);
       n++;
       this.fx.burst(br.x, br.y, br.def.color, 8, { speed: 190 });

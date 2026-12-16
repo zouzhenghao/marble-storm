@@ -100,6 +100,7 @@ export const ACHIEVEMENTS = [
   { id: 'endless20',   name: '永动核心', desc: '在无尽挑战中抵达第 20 波', icon: '🌀' },
   { id: 'fallClear',   name: '守住底线', desc: '通过陨落防线的第 1 波', icon: '🛡' },
   { id: 'fall10',      name: '钢铁防线', desc: '在陨落防线中抵达第 10 波', icon: '☄' },
+  { id: 'fallSweep',   name: '清行大师', desc: '陨落防线单局整行清除 3 次', icon: '🧹' },
 ];
 
 /**

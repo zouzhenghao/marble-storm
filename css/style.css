@@ -290,3 +290,36 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 #assistPanel .as-b.danger{color:#ff9fb0;border-color:rgba(255,120,140,.32)}
 #assistPanel .as-plan{background:rgba(255,209,102,.08);border:1px dashed rgba(255,209,102,.32);border-radius:8px;padding:4px 6px;font-size:10px;color:#ffe6a3;line-height:1.45;margin:2px 0 5px;min-height:24px;word-break:break-all}
 #assistPanel .as-foot{font-size:8.5px;color:#6f86ad;text-align:center;margin-top:3px;letter-spacing:.3px}
+
+/* 触屏设备：放大战术核心点击区与面板按钮，保证手指可点 */
+@media(pointer:coarse){
+  #assistHint{width:44px;height:44px;top:0;right:0;font-size:17px;opacity:.42}
+  #hud .hud-top{padding-right:44px}
+  #assistChip{width:42px;height:42px;left:6px;bottom:52px;font-size:17px;opacity:.8}
+  #assistPanel{width:200px;bottom:52px;padding:9px 10px;font-size:11.5px}
+  #assistPanel .as-b{padding:7px 8px;min-height:30px;font-size:11px}
+  #assistPanel .as-min{width:28px;height:24px}
+  #btnPause{min-width:40px;min-height:40px}
+  .btn{min-height:42px}
+}
+/* 窄屏手机：压缩统计条与按钮文字，避免主菜单溢出 */
+@media(max-width:380px){
+  .stat-strip{gap:5px}
+  .stat-strip div{min-width:0;padding:5px 8px}
+  .stat-strip b{font-size:17px}
+  .btn em{font-size:9.5px}
+  .btn-row{gap:5px}
+  .btn-row .btn-sm{padding:8px 9px;font-size:11px}
+}
+/* 常见手机竖屏（600~680px 高）：主菜单七按钮仍完整可见 */
+@media(max-height:680px){
+  .menu-screen{gap:10px}
+  .btn-col{gap:6px}
+  .btn{padding:8px 14px;font-size:13px;min-height:36px}
+  .logo h1{font-size:34px}
+  .logo-orbit{width:56px;height:56px}
+  .logo-orbit span{font-size:26px}
+  .stat-strip div{padding:5px 10px}
+  .stat-strip b{font-size:17px}
+  .hint{font-size:9px}
+}
