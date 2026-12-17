@@ -104,6 +104,7 @@ export const ACHIEVEMENTS = [
   { id: 'spiral',      name: '螺旋破局', desc: '通过经典第 11 关「双螺旋」', icon: '🌀' },
   { id: 'frenzy10',    name: '狂潮之子', desc: '在弹幕狂潮中抵达第 10 波', icon: '🔥' },
   { id: 'fever',       name: '弹幕风暴', desc: '在弹幕狂潮中触发一次狂热时刻', icon: '🌪' },
+  { id: 'frenzyFull',  name: '满弹天幕', desc: '在弹幕狂潮中让场上同时达到 15 颗弹珠', icon: '🌠' },
 ];
 
 /**
@@ -323,7 +324,7 @@ export const FRENZY = {
   BALL_SPEED_MAX: 560,
   // 多球主打：定时自动分裂 + 道具高概率
   SPLIT_INTERVAL: 11,    // 每 11 秒自动分裂一次（球数 < 上限）
-  SPLIT_MAX_BALLS: 12,   // 单局球数上限（防止性能失控）
+  SPLIT_MAX_BALLS: 15,   // 单局球数上限（防止性能失控）；满球时不再刷新多重弹道具，低于上限继续刷新
   POWER_CHANCE: 0.22,    // 道具掉落概率：远高于经典 0.07
   POWER_CHANCE_MAX: 0.34,
   POWER_CHANCE_PER_TIER: 0.03,

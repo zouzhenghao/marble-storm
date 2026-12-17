@@ -359,6 +359,10 @@ export class Game {
     if (liveBalls >= FRENZY.FEVER_BALLS && this.time >= this.feverCdUntil && this.time >= this.feverUntil) {
       this._triggerFever();
     }
+    // 满弹天幕：场上同时达到球数上限（含吸附球，与“满弹停刷多重弹”口径一致）
+    if (this.balls.filter(b => b.alive).length >= FRENZY.SPLIT_MAX_BALLS) {
+      this._unlock('frenzyFull');
+    }
 
     // 过波：每存活 WAVE_SECONDS 秒
     if (f.waveTime >= FRENZY.WAVE_SECONDS) {
@@ -1000,10 +1004,17 @@ export class Game {
     if (!force && this.powerups.length >= 7) return;
     if (this.powerups.length >= 10) return;
     const allowBrake = this.mode === 'fall' || this.mode === 'frenzy';
-    const pool = Object.keys(POWERUPS).filter(k => allowBrake || k !== 'brake');
+    const ballsAlive = this.balls.filter(b => b.alive).length;
+    // 狂潮满球（≥上限）时不再刷新多重弹道具：刷出来也分裂不了，只会变成无效道具；
+    // 一旦掉球降到上限以下就立即恢复刷新，形成“满弹停刷、缺弹补刷”的动态平衡。
+    const multiFull = this.mode === 'frenzy' && ballsAlive >= FRENZY.SPLIT_MAX_BALLS;
+    const pool = Object.keys(POWERUPS).filter(k => (allowBrake || k !== 'brake') && !(multiFull && k === 'multi'));
     // 狂潮：提高分裂/加宽等“多球向”道具权重，呼应主题
     let key = pick(pool);
-    if (this.mode === 'frenzy' && Math.random() < 0.5) key = pick(['multi', 'multi', 'expand', 'extraLife', 'brake']);
+    if (this.mode === 'frenzy' && Math.random() < 0.5) {
+      const weighted = multiFull ? ['expand', 'extraLife', 'brake'] : ['multi', 'multi', 'expand', 'extraLife', 'brake'];
+      key = pick(weighted);
+    }
     this.powerups.push(new PowerUp(x, y, key));
   }
 

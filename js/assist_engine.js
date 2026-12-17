@@ -372,11 +372,12 @@ function powerupBonus(state, paddleX, strat) {
 }
 
 function combine(list) {
-  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatKills: 0, failed: false };
+  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatW: 0, threatKills: 0, failed: false };
   for (const r of list) {
     if (!r) continue;
     o.kills += r.kills; o.score += r.score; o.gold += r.gold;
     o.bossDmg += r.bossDmg; o.hits += r.hits;
+    o.threatW += r.threatW || 0;
     o.threatKills += r.threatKills || 0; o.failed = o.failed || !!r.failed;
     o.bossKilled = o.bossKilled || r.bossKilled;
     o.cleared = o.cleared || r.cleared;
@@ -524,6 +525,16 @@ export function planMultiCatch(state, infos, opts = {}) {
   const samples = opts.samples || 24;
   const reach = r + half - 2; // 与 collidePaddle 的 |ball.x - paddle.x| <= half+r 一致
 
+  // 预计算道具落点：狂潮道具概率高（最高 34%），保球之余应“顺手接道具”。
+  // 落点用与真实下落同一套推演；狂潮无磁力线圈，落点与挡板位无关，可提到候选循环外。
+  const puLandings = [];
+  if (state.powerups && state.powerups.length) {
+    for (const pu of state.powerups) {
+      const pr = predictPowerup(state, pu, { maxTime: 6 });
+      if (pr.t < 5.5) puLandings.push(pr.x);
+    }
+  }
+
   let best = null;
   for (let i = 0; i <= samples; i++) {
     const px = padMin + (padMax - padMin) * (i / samples);
@@ -555,8 +566,11 @@ export function planMultiCatch(state, infos, opts = {}) {
     }
     // 覆盖奖励：多球时“保住火力”优先于单球反弹收益——漏球会永久损失后续输出。
     // 权重需大于单球反弹价值差（可达数百），否则会被高收益单球位带偏而放弃覆盖。
-    const total = value + caught * 520 + caught * caught * 260 - missedEarly * 420;
-    if (!best || total > best.total) best = { paddleX: px, caught, misses, total, value, catches };
+    // 道具接取为次级奖励：仅在覆盖数相同时作为决胜项，绝不牺牲保球。
+    let puGain = 0;
+    for (const lx of puLandings) if (Math.abs(lx - px) <= half + (r || 15) - 4) puGain += strat.powerup;
+    const total = value + caught * 520 + caught * caught * 260 - missedEarly * 420 + puGain;
+    if (!best || total > best.total) best = { paddleX: px, caught, misses, total, value, puGain, catches };
   }
   return best;
 }
