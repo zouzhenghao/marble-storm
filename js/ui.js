@@ -44,6 +44,9 @@ export class UI {
       fallWave: () => this._fallWave(data),
       fallOver: () => this._fallOver(data),
       fallBoard: () => this._fallBoard(),
+      frenzyWave: () => this._frenzyWave(data),
+      frenzyOver: () => this._frenzyOver(data),
+      frenzyBoard: () => this._frenzyBoard(),
       shop: () => this._shop(),
       achievements: () => this._achievements(),
       leaderboard: () => this._leaderboard(),
@@ -81,6 +84,9 @@ export class UI {
       case 'fall': case 'fallAgain': g.startFall(); break;
       case 'fallNext': g.nextWave(); break;
       case 'fallBoard': this.show('fallBoard'); break;
+      case 'frenzy': case 'frenzyAgain': g.startFrenzy(); break;
+      case 'frenzyNext': g.nextWave(); break;
+      case 'frenzyBoard': this.show('frenzyBoard'); break;
       case 'levels': this.show('levelSelect'); break;
       case 'level': g.startLevel(Number(val), true); break;
       case 'tutorial': this.show('tutorial'); break;
@@ -141,6 +147,7 @@ export class UI {
     const rogue = d.mode === 'rogue';
     const endless = d.mode === 'endless';
     const fall = d.mode === 'fall';
+    const frenzy = d.mode === 'frenzy';
     set('hudScore', d.score.toLocaleString());
     set('hudBalls', '♥'.repeat(Math.max(0, d.lives)));
 
@@ -171,9 +178,10 @@ export class UI {
         }
       }
     } else {
-      set('hudLevel', endless ? `第 ${d.wave} 波 · 无尽挑战`
+      set('hudLevel', frenzy ? `第 ${d.wave} 波 · 弹幕狂潮 · 档${d.tier}/5`
+        : endless ? `第 ${d.wave} 波 · 无尽挑战`
         : fall ? `第 ${d.wave} 波 · 陨落防线 ${d.fallRows} 行` : `${d.level} · ${d.levelName}`);
-      set('hudGoals', `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
+      set('hudGoals', frenzy ? `●●● ${d.ballCount} 球${d.fever > 0 ? ' 🔥×2' : ''}` : `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
       if (goldChip) goldChip.style.display = 'none';
       if (brickChip) brickChip.style.display = '';
       if (relicBox && this._relicKey !== '') { this._relicKey = ''; relicBox.innerHTML = ''; }
@@ -252,6 +260,7 @@ export class UI {
     const rogueBest = d.rogueBest || {};
     const endlessBest = d.endlessBest || {};
     const fallBest = d.fallBest || {};
+    const frenzyBest = d.frenzyBest || {};
     return `<div class="screen menu-screen">
       <div class="logo">
         <div class="logo-orbit"><span>●</span></div>
@@ -269,6 +278,7 @@ export class UI {
         <button class="btn btn-rogue" data-act="rogueHub">🌀 裂隙远征 <em>ROGUE · 最远 ${rogueBest.bestFloor || 0} 层</em></button>
         <button class="btn btn-endless" data-act="endless">♾ 无尽挑战 <em>ENDLESS · 最高 ${endlessBest.bestWave || 0} 波</em></button>
         <button class="btn btn-fall" data-act="fall">☄ 陨落防线 <em>FALLING · 最高 ${fallBest.bestWave || 0} 波</em></button>
+        <button class="btn btn-frenzy" data-act="frenzy">🔥 弹幕狂潮 <em>FRENZY · 多球爽局 · 最高 ${frenzyBest.bestWave || 0} 波</em></button>
         <button class="btn" data-act="levels">🗺 关卡选择</button>
         <button class="btn" data-act="shop">✨ 技能升级 <em>${this.save.availableStars}★ 可用</em></button>
       </div>
@@ -312,6 +322,7 @@ export class UI {
         <div class="tut-card"><b>⑥ 裂隙远征（Rogue）</b><p>主菜单进入 <b>🌀 裂隙远征</b>：15 层随机路线，每场胜利三选一遗物构筑流派，战斗带随机词缀，第 5 / 10 / 15 层挑战首领赢取传说遗物。失败也能获得<b>星尘</b>，在星尘祭坛永久变强。</p></div>
         <div class="tut-card"><b>⑦ ♾ 无尽挑战</b><p>波次无限递进：每波砖阵更难、球速更快，每 5 波回复 1 命并奖励星星，每 <b>10 波一场首领战</b>。生命跨波保留，掉光即结算得分与波次，并写入独立的「无尽榜」。</p></div>
         <div class="tut-card"><b>⑧ ☄ 陨落防线</b><p>砖块从上方<b>持续下压</b>，每过几秒随机生成一行新砖。把它们全部打掉才能结束当前波次；只要任意砖块触到底部红线就<b>立即失败</b>，与剩余生命无关。每 3 波奖励星星，并有独立「防线榜」。</p></div>
+        <div class="tut-card"><b>⑨ 🔥 弹幕狂潮</b><p>下坠 + 无尽的<b>多球爽局</b>：砖块持续下压且随时间<b>缓慢加速</b>（有上限），每存活 32 秒过一波，难度档最高封顶。每隔一段时间<b>自动分裂</b>、道具掉落率大幅提高；场上球数够多即触发<b>狂热时刻（得分 ×2）</b>。砖块触及失控线即失败，成绩写入独立「狂潮榜」。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
@@ -322,6 +333,7 @@ export class UI {
     const rogue = g.mode === 'rogue';
     const endless = g.mode === 'endless';
     const fall = g.mode === 'fall';
+    const frenzy = g.mode === 'frenzy';
     const stats = rogue
       ? `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>生命 <b>${g.lives}</b></span></div>
          ${this._statusStrip(this.rogue.status())}`
@@ -330,12 +342,13 @@ export class UI {
       ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}`
       : endless ? `♾ 第 ${g.wave} 波 · 无尽挑战`
         : fall ? `☄ 第 ${g.wave} 波 · 陨落防线（${g.fall?.spawned || 0}/${g.fall?.totalRows || 0} 行）`
+        : frenzy ? `🔥 第 ${g.wave} 波 · 弹幕狂潮（${g.balls.filter(b => b.alive).length} 球 · 档 ${g.frenzy?.tier || 0}/5）`
           : `关卡 ${g.levelIndex + 1} · ${g.level.name}`;
     return `<div class="screen modal-screen">${this._header('⏸ 游戏暂停', subtitle)}
       ${stats}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="resume">▶ 继续游戏</button>
-        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
+        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : frenzy ? '<button class="btn" data-act="frenzy">↻ 重新开始狂潮</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
         <button class="btn" data-act="settings">⚙ 设置</button>
         <button class="btn btn-danger" data-act="${rogue ? 'abandon' : 'menu'}">${rogue ? '🏳 放弃远征' : '⌂ 返回主菜单'}</button>
       </div>
@@ -464,6 +477,56 @@ export class UI {
     </div>`;
   }
 
+  _frenzyWave(d) {
+    return `<div class="screen modal-screen">${this._header('🔥 狂潮继续！', `第 ${d.wave} 波守住 · 难度档 ${d.tier}/5 · 场上 ${d.balls} 球`)}
+      <div class="result-grid">
+        <div><small>当前得分</small><b>${d.score.toLocaleString()}</b></div>
+        <div><small>过关奖励</small><b>+${d.bonus.toLocaleString()}</b></div>
+        <div><small>剩余生命</small><b>♥ ${d.lives}</b></div>
+        <div><small>最高连击</small><b>${d.maxCombo}</b></div>
+        <div><small>本局分裂</small><b>●●● ${d.splits}</b></div>
+        <div><small>狂热次数</small><b>🔥 ${d.fever}</b></div>
+      </div>
+      ${d.stars ? `<p class="rank-note">🌟 额外获得 ${d.stars} 颗星星</p>` : ''}
+      <p class="hint">下一波：下压更快、砖阵更硬（有上限）· 保持多球，球够多触发狂热时刻得分 ×2</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="frenzyNext">下一波 ▶</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _frenzyOver(d) {
+    const best = this.save.data.frenzyBest || {};
+    return `<div class="screen modal-screen">${this._header('🔥 狂潮失控', `第 ${d.wave} 波 · 砖块触及失控线 · 历史最高 ${best.bestWave || 0} 波`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <p class="rank-note">●●● 本局自动分裂 ${d.splits} 次 · 难度档 ${d.tier}/5</p>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 进入狂潮榜第 ${d.rank + 1} 名！</p>` : ''}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="frenzyAgain">↻ 再来一局</button>
+        <button class="btn" data-act="frenzyBoard">📊 狂潮榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _frenzyBoard() {
+    const best = this.save.data.frenzyBest || {};
+    const list = this.save.data.frenzyLeaderboard || [];
+    const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
+      <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
+      <span class="lb-name">${e.name}</span>
+      <span class="lb-level">第 ${e.wave} 波</span>
+      <span class="lb-score">${e.score.toLocaleString()}</span>
+    </div>`).join('') : '<p class="empty">暂无记录，去弹幕狂潮开启一场多球爽局吧！</p>';
+    return `<div class="screen">${this._header('🔥 狂潮榜', `最高 ${best.bestWave || 0} 波 · 最高 ${(best.bestScore || 0).toLocaleString()} 分 · 本地 TOP 10`)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn" data-act="endlessBoard">♾ 查看无尽榜</button>
+      <button class="btn" data-act="fallBoard">☄ 查看防线榜</button>
+      <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+    </div>`;
+  }
+
   _shop() {
     const available = this.save.availableStars;
     const items = Object.entries(UPGRADES).map(([key, u]) => {
@@ -509,6 +572,7 @@ export class UI {
       <div class="scroll-list">${items}</div>
       <button class="btn" data-act="endlessBoard">♾ 查看无尽榜</button>
       <button class="btn" data-act="fallBoard">☄ 查看防线榜</button>
+      <button class="btn" data-act="frenzyBoard">🔥 查看狂潮榜</button>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
   }

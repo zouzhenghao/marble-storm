@@ -1,5 +1,5 @@
 /** entities.js — 弹珠、挡板、砖块（含首领核心）、道具、激光 + 关卡构建器（经典 & 远征） */
-import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS, ENDLESS, BOSSES, FALL } from './config.js';
+import { PHYSICS, BALL_TYPES, POWERUPS, BRICK_TYPES, ROGUE_PATTERNS, ENDLESS, BOSSES, FALL, FRENZY } from './config.js';
 import { rand, randInt, clamp, TAU, weightedPick } from './utils.js';
 
 let UID = 1;
@@ -446,6 +446,39 @@ export class FallBuilder extends LevelBuilder {
     for (const br of added) {
       if (br.type === 'normal' && Math.random() < up) this._retype(br, 'tough');
       else if (br.type === 'tough' && Math.random() < up * 0.4) this._retype(br, 'hard');
+    }
+    return added;
+  }
+
+  _retype(br, type) {
+    br.type = type;
+    br.def = BRICK_TYPES[type];
+    br.hp = br.maxHp = br.def.hp;
+  }
+}
+
+/** 弹幕狂潮构建器：按难度档抽行；档位有上限，行内保底星星砖（多球/高道具主题） */
+export class FrenzyBuilder extends LevelBuilder {
+  constructor({ tier = 0 } = {}) {
+    super();
+    this.tier = clamp(Math.round(tier), 0, FRENZY.TIER_MAX);
+  }
+
+  /** 在指定 y 生成一行 */
+  buildRow(top) {
+    const pool = FRENZY.ROW_TEMPLATES.filter(p => p.minTier <= this.tier);
+    const pat = pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))];
+    const row = pat.rows[Math.floor(Math.random() * pat.rows.length)];
+    const before = this.bricks.length;
+    this.pattern([row], top);
+    const added = this.bricks.slice(before);
+    // 极高概率把一块普通砖变成星星砖：多球主题下道具（尤其分裂）供给充足
+    if (!added.some(b => b.type === 'power') && Math.random() < 0.55) {
+      const candidates = added.filter(b => b.type === 'normal');
+      if (candidates.length) {
+        const br = candidates[Math.floor(Math.random() * candidates.length)];
+        this._retype(br, 'power');
+      }
     }
     return added;
   }

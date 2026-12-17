@@ -255,7 +255,7 @@ export class AssistManager {
     const ui = this.ui, rg = this.rogue;
     const cur = ui && ui.current;
     if (cur !== this._flowCur) { this._flowCur = cur; this._flowT = 0; this._flowStage = -1; }
-    const delay = { levelClear: 950, endlessWave: 800, fallWave: 800, rogueReward: 900, rogueRoute: 600, rogueEvent: 700, rogueShop: 800, rogueCampfire: 650 }[cur];
+    const delay = { levelClear: 950, endlessWave: 800, fallWave: 800, frenzyWave: 750, rogueReward: 900, rogueRoute: 600, rogueEvent: 700, rogueShop: 800, rogueCampfire: 650 }[cur];
     if (!delay) return;
     let stage = 0;
     if (cur === 'rogueEvent') stage = (rg && rg.run && rg.run.event && rg.run.event.result) ? 1 : 0;
@@ -266,7 +266,7 @@ export class AssistManager {
     try {
       switch (cur) {
         case 'levelClear': this.game.nextLevel(); break;
-        case 'endlessWave': case 'fallWave': this.game.nextWave(); break;
+        case 'endlessWave': case 'fallWave': case 'frenzyWave': this.game.nextWave(); break;
         case 'rogueReward': this._autoReward(); break;
         case 'rogueRoute': this._autoRoute(); break;
         case 'rogueEvent': if (stage === 1) rg.eventContinue(); else this._autoEvent(); break;
@@ -514,7 +514,7 @@ export class AssistManager {
 
     /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
     if (stuck.length && !flying.length) {
-      const fallRows = g.fall ? g.fall.spawned : 0;
+      const fallRows = g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0);
       const rev = g.bricksLeft * 1000 + fallRows * 10000 + (g.boss ? Math.max(0, g.boss.hp) : 0);
       const sig = `L|${g.mode}|${g.levelIndex}|${g.wave}|${fallRows}|${this.strategy}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
       if (!this.launchPlan || this._sig !== sig || this.launchPlan.rev !== rev || (this._clock - (this.launchPlan.at || 0) > 0.45)) {
@@ -553,7 +553,7 @@ export class AssistManager {
       }
       const landers = infos.filter(f => f.res.end === 'landing');
       landers.sort((a, b) => a.res.landing.t - b.res.landing.t);
-      const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : 0}|${this.strategy}|${this.depth}`;
+      const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0)}|${this.strategy}|${this.depth}`;
 
       if (!landers.length) {
         // 这一杆内会清场或超时：不需要挡板接球，只显示飞行轨迹
@@ -620,7 +620,8 @@ export class AssistManager {
         if (landers.length >= 2 && !local) {
           const soon = landers.filter(f => f.res.landing.t < 1.2);
           if (soon.length >= 2) {
-            const multi = planMultiCatch(state, infos, { strategy: this.strategy, samples: 24 });
+            const samples = g.mode === 'frenzy' ? Math.max(14, 24 - soon.length) : 24;
+            const multi = planMultiCatch(state, infos, { strategy: this.strategy, samples });
             if (multi && multi.paddleX != null && multi.caught >= 2) {
               // 只有在协同位确实更优（接住更多球）时才覆盖，避免为追覆盖牺牲主球高价值反弹
               const primaryCatch = infos.filter(f => f.res.end === 'landing' && f.res.landing

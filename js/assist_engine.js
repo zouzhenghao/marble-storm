@@ -15,7 +15,7 @@
  * 简化说明：随机触发的遗物（星爆王冠 / 爆裂核心计数）与道具掉落不纳入推演；
  * 每次决策都会基于最新战场状态重算，偏差会在下一次重算中被纠正。
  */
-import { PHYSICS, SCORE, ROGUE, FALL } from './config.js';
+import { PHYSICS, SCORE, ROGUE, FALL, FRENZY } from './config.js';
 import { collideBrick, resolveWalls, normalizeSpeed } from './physics.js';
 
 const R = PHYSICS.BALL_RADIUS;
@@ -84,13 +84,15 @@ export function readState(game) {
       vy: p.vy ?? 70, age: p.age ?? 0, bob: p.bob ?? 0, id: p.id,
     })),
     bossAi,
-    fall: game.mode === 'fall' && game.fall ? {
+    fall: (game.mode === 'fall' && game.fall) ? {
       speed: game.fall.speed * (game.time < game.brakeUntil ? 0.5 : 1),
-      topY: FALL.TOP_Y,
-      warnY: FALL.WARN_Y,
-      limitY: FALL.LIMIT_Y,
-      spawned: game.fall.spawned,
-      totalRows: game.fall.totalRows,
+      topY: FALL.TOP_Y, warnY: FALL.WARN_Y, limitY: FALL.LIMIT_Y,
+      spawned: game.fall.spawned, totalRows: game.fall.totalRows,
+    } : (game.mode === 'frenzy' && game.frenzy) ? {
+      // 弹幕狂潮：同样有下坠，AI 需预判下压并按深度优先清底部砖
+      speed: game.frenzy.speed * (game.time < game.brakeUntil ? 0.5 : 1),
+      topY: FRENZY.TOP_Y, warnY: FRENZY.WARN_Y, limitY: FRENZY.LIMIT_Y,
+      spawned: game.frenzy.spawned, totalRows: Infinity,
     } : null,
   };
 }

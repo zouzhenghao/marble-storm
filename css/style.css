@@ -165,6 +165,8 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 .btn-endless:hover:not(:disabled){box-shadow:0 0 22px rgba(125,255,207,.6)}
 .btn-fall{background:linear-gradient(135deg,#b3541e,#e0893d);border-color:#ffc46b;box-shadow:0 6px 22px rgba(220,130,50,.4);color:#fff}
 .btn-fall:hover:not(:disabled){box-shadow:0 0 22px rgba(255,196,107,.62)}
+.btn-frenzy{background:linear-gradient(135deg,#c4246b,#ff7a3d);border-color:#ff9ec4;box-shadow:0 6px 24px rgba(230,60,130,.5);color:#fff}
+.btn-frenzy:hover:not(:disabled){box-shadow:0 0 26px rgba(255,120,180,.7)}
 .buff-curse{color:#ffb347;border-style:dashed}
 .buff-shield{color:#7fd3ff}
 
@@ -313,13 +315,14 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 }
 /* 常见手机竖屏（600~680px 高）：主菜单七按钮仍完整可见 */
 @media(max-height:680px){
-  .menu-screen{gap:10px}
-  .btn-col{gap:6px}
-  .btn{padding:8px 14px;font-size:13px;min-height:36px}
-  .logo h1{font-size:34px}
-  .logo-orbit{width:56px;height:56px}
-  .logo-orbit span{font-size:26px}
-  .stat-strip div{padding:5px 10px}
-  .stat-strip b{font-size:17px}
+  .menu-screen{gap:8px}
+  .btn-col{gap:5px}
+  .btn{padding:7px 14px;font-size:12.5px;min-height:34px}
+  .btn em{font-size:9px}
+  .logo h1{font-size:32px}
+  .logo-orbit{width:50px;height:50px}
+  .logo-orbit span{font-size:24px}
+  .stat-strip div{padding:4px 10px}
+  .stat-strip b{font-size:16px}
   .hint{font-size:9px}
 }

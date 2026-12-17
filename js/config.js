@@ -102,6 +102,8 @@ export const ACHIEVEMENTS = [
   { id: 'fall10',      name: '钢铁防线', desc: '在陨落防线中抵达第 10 波', icon: '☄' },
   { id: 'fallSweep',   name: '清行大师', desc: '陨落防线单局整行清除 3 次', icon: '🧹' },
   { id: 'spiral',      name: '螺旋破局', desc: '通过经典第 11 关「双螺旋」', icon: '🌀' },
+  { id: 'frenzy10',    name: '狂潮之子', desc: '在弹幕狂潮中抵达第 10 波', icon: '🔥' },
+  { id: 'fever',       name: '弹幕风暴', desc: '在弹幕狂潮中触发一次狂热时刻', icon: '🌪' },
 ];
 
 /**
@@ -292,6 +294,56 @@ export const FALL = {
     { minWave: 4, rows: ['HNNTTNNH', '..P..P..', 'NNB..BNN'] },
     { minWave: 6, rows: ['HHTTTTHH', '.NNPPNN.', 'BNN..NNB', '..G..G..'] },
     { minWave: 9, rows: ['HHHTTTHH', 'NNNPPNNN', 'B.S..S.B', 'NNTTTTNN'] },
+  ],
+};
+
+/* =========================================================================
+ * 弹幕狂潮（Frenzy 模式）：下坠 + 无尽 + 多球主打，难度随时间缓慢爬升且有上限
+ * ========================================================================= */
+export const FRENZY = {
+  START_LIVES: 5,
+  MAX_LIVES: 12,
+  LIMIT_Y: 662,          // 与防线共用失败线
+  WARN_Y: 330,
+  TOP_Y: 96,
+  // 下压速度随时间线性累加：每 15 秒 +1 px/s，起步 7，上限 26（很慢，够爽不劝退）
+  SPEED_BASE: 7,
+  SPEED_PER_SEC: 1 / 15,
+  SPEED_MAX: 26,
+  SPAWN_BASE: 6.5,       // 新行间隔，随时间缓慢缩短
+  SPAWN_PER_SEC: 0.02,
+  SPAWN_MIN: 2.6,
+  START_ROWS: 3,
+  MAX_ROWS_ON_FIELD: 7,  // 场上最多行数：防止堆到失控（难度上限的一部分）
+  // 阵型/砖块难度：随时间推进“档位”，每档解锁更硬砖阵，最高档封顶
+  TIER_SECONDS: 24,      // 每 24 秒提升一个难度档
+  TIER_MAX: 5,           // 最高档（0..5），到顶后阵型难度不再增加
+  BALL_SPEED_BASE: 400,
+  BALL_SPEED_PER_SEC: 0.35,
+  BALL_SPEED_MAX: 560,
+  // 多球主打：定时自动分裂 + 道具高概率
+  SPLIT_INTERVAL: 11,    // 每 11 秒自动分裂一次（球数 < 上限）
+  SPLIT_MAX_BALLS: 12,   // 单局球数上限（防止性能失控）
+  POWER_CHANCE: 0.22,    // 道具掉落概率：远高于经典 0.07
+  POWER_CHANCE_MAX: 0.34,
+  POWER_CHANCE_PER_TIER: 0.03,
+  // 狂热时刻：场上球数达标即触发，短期得分×2 + 挡板加宽 + 球速略降（更可控）
+  FEVER_BALLS: 6,
+  FEVER_DURATION: 8,
+  FEVER_COOLDOWN: 22,
+  FEVER_SCORE_MUL: 2,
+  WAVE_SECONDS: 32,      // 每存活这些秒数即过一波（下坠不停）
+  WAVE_BONUS: w => 200 + w * 80,
+  STAR_EVERY: 4,
+  HEAL_EVERY: 4,
+  // 8 列阵型池：按难度档解锁，越靠后越硬但始终留可击破砖（不封死）
+  ROW_TEMPLATES: [
+    { minTier: 0, rows: ['NNNNNNNN', '.NNNNNN.', 'N.NN.NN.', '..P..P..'] },
+    { minTier: 1, rows: ['TTNNNNTT', '.PNNNNP.', 'NNTTNN..', '..B..B..'] },
+    { minTier: 2, rows: ['HNNTNNTH', '..P..P..', 'NN.BB.NN', '.T.NN.T.'] },
+    { minTier: 3, rows: ['HH.TT.HH', 'NNPPPPNN', '.B.NN.B.', 'T.NNNN.T'] },
+    { minTier: 4, rows: ['HHHTTTHH', 'NNP..PNN', 'B.TT.T.B', '.NNGGNN.'] },
+    { minTier: 5, rows: ['HHHHHHHH', 'NN.PP.NN', 'B.T..T.B', '.NGGGGN.', '..TNNT..'] },
   ],
 };
 
