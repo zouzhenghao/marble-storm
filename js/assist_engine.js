@@ -15,8 +15,8 @@
  * 简化说明：随机触发的遗物（星爆王冠 / 爆裂核心计数）与道具掉落不纳入推演；
  * 每次决策都会基于最新战场状态重算，偏差会在下一次重算中被纠正。
  */
-import { PHYSICS, SCORE, ROGUE, FALL, FRENZY } from './config.js';
-import { collideBrick, resolveWalls, normalizeSpeed } from './physics.js';
+import { PHYSICS, SCORE, ROGUE, FALL, FRENZY, TRIAL, DEEP } from './config.js';
+import { collideBrick, resolveWalls, normalizeSpeed, deflectDeepWall } from './physics.js';
 
 const R = PHYSICS.BALL_RADIUS;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -24,10 +24,10 @@ const DISC = 0.72; // 前瞻折扣：越远的收益权重越低
 
 /** 各策略的评估权重 */
 export const STRATEGIES = {
-  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500, threat: 240 },
-  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000, threat: 340 },
-  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000, threat: 170 },
-  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200, threat: 210 },
+  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500, threat: 240, deepThreat: 1100, gapPass: 900 },
+  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000, threat: 340, deepThreat: 1500, gapPass: 1400 },
+  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000, threat: 170, deepThreat: 950, gapPass: 800 },
+  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200, threat: 210, deepThreat: 1150, gapPass: 1000 },
 };
 /** 候选粗筛步长：比最终方案（1/240）粗 1.6 倍，碰撞检测仍有 4px 以上余量 */
 const ROUGH_STEP = 1 / 150;
@@ -93,6 +93,21 @@ export function readState(game) {
       speed: game.frenzy.speed * (game.time < game.brakeUntil ? 0.5 : 1),
       topY: FRENZY.TOP_Y, warnY: FRENZY.WARN_Y, limitY: FRENZY.LIMIT_Y,
       spawned: game.frenzy.spawned, totalRows: Infinity,
+    } : (game.mode === 'trial' && game.trial) ? {
+      // 奇点试炼：高压下坠 + 极速，纳入弹道同步与深度威胁
+      speed: game.trial.speed * (game.time < game.brakeUntil ? 0.5 : 1),
+      topY: TRIAL.TOP_Y, warnY: TRIAL.WARN_Y, limitY: TRIAL.LIMIT_Y,
+      spawned: game.trial.spawned, totalRows: Infinity,
+    } : null,
+    // 极限深算：目标砖持续下压、钢墙固定、仅一处 2 格缺口；推演必须与真实完全同步
+    deep: (game.mode === 'deep' && game.deep) ? {
+      speed: game.deep.speed * (game.time < game.brakeUntil ? 0.5 : 1),
+      topY: DEEP.TOP_Y, warnY: DEEP.WARN_Y, limitY: DEEP.LIMIT_Y,
+      wallY: DEEP.WALL_Y, gapCol: game.deep.gapCol,
+      gapMin: game._gridX(game.deep.gapCol) - (PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) / 2,
+      gapMax: game._gridX((game.deep.gapCol + 1) % 8) + (PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) / 2,
+      gapCenter: (game._gridX(game.deep.gapCol) + game._gridX((game.deep.gapCol + 1) % 8)) / 2,
+      gapHalf: PHYSICS.BRICK_W + PHYSICS.BRICK_GAP / 2,
     } : null,
   };
 }
@@ -168,20 +183,23 @@ export function simShot(state, start, opts = {}) {
     bricks, end: 'timeout', landing: null, time: 0,
     kills: 0, killW: 0, hits: 0, score: 0, gold: 0,
     bossDmg: 0, bossKilled: false, cleared: false, explosions: 0,
-    threatW: 0, threatKills: 0, failed: false,
+    threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, failed: false,
     comboMax: ball.combo,
     path: record ? [{ x: ball.x, y: ball.y }] : null,
     marks: record ? [] : null,
   };
 
-  // 陨落防线：锁定当前最靠下的“可击破”砖块作为头号清剿目标。
-  // 钢块打不掉且同样会触底判负，故不计入目标，只由 failed 判定负责规避。
+  // 下压类模式：锁定当前最靠下的“可击破”砖块作为头号清剿目标。
+  // 钢块打不掉（防线中同样会触底判负，深算中固定为闸门），不计入优先目标，由 failed 判定负责规避。
   let priorityId = -1, lowestBottom = -Infinity;
   for (const b0 of bricks) {
     if (!b0.alive || b0.steel || b0.isBoss || b0.guard) continue;
     const bot = b0.y + b0.h / 2;
     if (bot > lowestBottom) { lowestBottom = bot; priorityId = b0.id; }
   }
+  // 临界紧急系数：最低砖距失控线不足 110px 时，生存清底权重自动升到 6 倍
+  const urgency = state.deep
+    ? 1 + 5 * clamp(1 - (state.deep.limitY - lowestBottom) / 110, 0, 1) : 1;
 
   let bossRef = null;
   if (state.bossAi) bossRef = bricks.find(b => b.id === state.bossAi.id) || null;
@@ -219,15 +237,19 @@ export function simShot(state, start, opts = {}) {
     res.score += brickScoreOf(br.score, b, state);
     res.gold += goldOf(br, state);
     if (viaExplosion && state.rogue && state.relic.supernova) res.gold += 8;
-    if (state.fall) {
-      const f = state.fall;
+    const s = state.fall || state.deep;
+    if (s) {
       // 深度梯度：以砖块底边为准，从战场顶部到失败线连续加权，越靠下越优先清。
-      const depth = clamp((br.y + br.h / 2 - f.topY) / Math.max(1, f.limitY - f.topY), 0, 1);
+      const depth = clamp((br.y + br.h / 2 - s.topY) / Math.max(1, s.limitY - s.topY), 0, 1);
       // 警戒线以下二次放大：越接近失守越不惜代价清除。
-      const danger = clamp((br.y + br.h / 2 - f.warnY) / Math.max(1, f.limitY - f.warnY), 0, 1);
+      const danger = clamp((br.y + br.h / 2 - s.warnY) / Math.max(1, s.limitY - s.warnY), 0, 1);
       // 头号目标（当前最低可击破砖）额外加权，确保 AI 先打最下面那块。
       const isPriority = br.id === priorityId ? 1 : 0;
       res.threatW += 0.6 + depth * 4.5 + danger * danger * 5 + isPriority * 3;
+      if (state.deep) {
+        // 极限深算：失控线更近、单球火力有限，底部威胁需三次方放大，绝不允许拖到触线
+        res.deepThreatW += (0.8 + depth * 7 + danger * danger * danger * 24 + isPriority * 6) * urgency;
+      }
       if (depth > 0.45 || danger > 0.3 || isPriority) res.threatKills++;
     }
     mark(br.x, br.y, viaExplosion ? 'boomKill' : 'kill');
@@ -297,18 +319,28 @@ export function simShot(state, start, opts = {}) {
     t += step;
     ball.age += step;
     flightAge += step;
-    // 陨落防线：砖块在这段飞行里也会继续下压，推演必须与真实同步
-    if (state.fall) {
-      for (const br of bricks) if (br.alive) br.y += state.fall.speed * step;
+    // 下压类模式：砖块在这段飞行里也会继续下压，推演必须与真实同步
+    const fallSrc = state.fall || state.deep;
+    if (fallSrc) {
+      for (const br of bricks) {
+        if (!br.alive) continue;
+        if (state.deep && br.steel) continue; // 深算钢墙固定，不下压
+        br.y += fallSrc.speed * step;
+      }
     }
     if (bossRef && bossRef.alive) {
       const a = state.bossAi;
       bossRef.x = 240 + Math.sin((a.t0 + t) * a.sp) * a.amp;
       bossRef.y = a.baseY + Math.sin((a.t0 + t) * a.sp * 0.7) * 7;
     }
+    const prevY = ball.y;
     ball.x += ball.vx * step;
     ball.y += ball.vy * step;
     resolveWalls(ball);
+    if (state.deep && ball.vy < 0 && prevY >= state.deep.wallY && ball.y < state.deep.wallY
+      && ball.x >= state.deep.gapMin && ball.x <= state.deep.gapMax) {
+      res.gapPasses++;
+    }
 
     const preVx = ball.vx, preVy = ball.vy;
     const pass = ball.type === 'pierce' || ball.type === 'fire';
@@ -323,11 +355,13 @@ export function simShot(state, start, opts = {}) {
         cool.set(br.id, ball.age);
         hitBrick(br, ball);
         if (pass) { ball.vx = preVx; ball.vy = preVy; }
+        // 与真实战斗一致的漏斗钢墙导流（仅从上方撞击钢墙顶面时生效）
+        if (state.deep && br.deepWall && normal.ny === -1) deflectDeepWall(ball, state.deep.gapCenter, state.deep.gapHalf);
         if (isCleared()) break;
       }
     }
     if (res.cleared) break;
-    if (state.fall && bricks.some(b => b.alive && b.y + b.h / 2 >= state.fall.limitY)) { res.failed = true; break; }
+    if (fallSrc && bricks.some(b => b.alive && !(state.deep && b.steel) && b.y + b.h / 2 >= fallSrc.limitY)) { res.failed = true; break; }
 
     if (ball.vy > 0 && ball.y + ball.r >= paddleTop) {
       res.landing = { x: ball.x, y: paddleTop - ball.r - 0.5, vx: ball.vx, vy: ball.vy, t };
@@ -353,7 +387,9 @@ export function simShot(state, start, opts = {}) {
 function shotValue(res, strat) {
   let v = res.score * strat.score + res.killW * strat.kill + res.gold * strat.gold
     + res.bossDmg * strat.boss + res.comboMax * strat.combo;
-  if (res.threatW) v += res.threatW * (strat.threat || 200); // 陨落防线：越靠下（尤其最低块）越优先清
+  if (res.threatW) v += res.threatW * (strat.threat || 200); // 下压模式：越靠下（尤其最低块）越优先清
+  if (res.deepThreatW) v += res.deepThreatW * (strat.deepThreat || 1200); // 极限深算：底部威胁三次方放大
+  if (res.gapPasses) v += res.gapPasses * (strat.gapPass || 900);          // 穿过唯一突破缝的弹道奖励
   if (res.bossKilled) v += strat.bossKill;
   if (res.cleared) v += strat.clear;
   if (res.failed) v -= 1e6;                                  // 这一杆期间失守：直接淘汰
@@ -372,12 +408,14 @@ function powerupBonus(state, paddleX, strat) {
 }
 
 function combine(list) {
-  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatW: 0, threatKills: 0, failed: false };
+  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, failed: false };
   for (const r of list) {
     if (!r) continue;
     o.kills += r.kills; o.score += r.score; o.gold += r.gold;
     o.bossDmg += r.bossDmg; o.hits += r.hits;
     o.threatW += r.threatW || 0;
+    o.deepThreatW += r.deepThreatW || 0;
+    o.gapPasses += r.gapPasses || 0;
     o.threatKills += r.threatKills || 0; o.failed = o.failed || !!r.failed;
     o.bossKilled = o.bossKilled || r.bossKilled;
     o.cleared = o.cleared || r.cleared;
@@ -416,11 +454,21 @@ function offsetsFor(opts, isTop) {
  */
 function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) {
   const strat = STRATEGIES[opts.strategy] || STRATEGIES.smart;
+  const omni = !!opts.omni;
   const half = state.paddleW / 2;
   const padMin = PHYSICS.WALL_LEFT + half, padMax = PHYSICS.WALL_RIGHT - half;
   const maxAngle = state.maxAngle, speed = state.speed;
   const cands = [];
   const seen = new Set();
+  const coarseStep = opts.step || ROUGH_STEP;
+  // 空杆惩罚 + 反重复：避免高速下反复用同一偏移打出 0 击碎的无效循环
+  const candVal = (res, px, act) => {
+    let v = shotValue(res, strat) + powerupBonus(state, px, strat);
+    if (res.end === 'landing') v -= Math.abs(res.landing.x - 240) * 0.02;
+    if (res.end === 'landing' && !res.kills && !res.cleared && !res.bossKilled) v -= 600;
+    if (isTop && opts.avoidOffset != null && Math.abs(act - opts.avoidOffset) < 0.14) v -= 1200;
+    return v;
+  };
   for (const off of offsetsFor(opts, isTop)) {
     const px = clamp(landing.x - off * half, padMin, padMax);
     const key = Math.round(px * 2);
@@ -433,14 +481,24 @@ function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) 
       vx: Math.sin(ang) * speed, vy: -Math.cos(ang) * speed,
       r: opts.r || R, type: opts.ballType || 'normal', combo: 0,
     };
-    const res = simShot(state, start, { bricks, record: false, step: ROUGH_STEP });
-    let val = shotValue(res, strat) + powerupBonus(state, px, strat);
-    if (res.end === 'landing') val -= Math.abs(res.landing.x - 240) * 0.02;
-    cands.push({ paddleX: px, offset: act, res, val, start, bricksIn: bricks });
+    const res = simShot(state, start, { bricks, record: false, step: coarseStep });
+    cands.push({ paddleX: px, offset: act, res, val: candVal(res, px, act), start, bricksIn: bricks });
   }
   if (!cands.length) return null;
   cands.sort((a, b) => b.val - a.val);
-  const beam = depth > 1 ? (depth >= 3 ? 3 : 2) : 1;
+  // OMNI 引擎：对粗筛前 8 名用真实子步 1/240s 精算，消除高速下的碰撞与落点漂移
+  let refined = 0;
+  if (omni && isTop) {
+    const topN = Math.min(8, cands.length);
+    for (let k = 0; k < topN; k++) {
+      const c = cands[k];
+      c.res = simShot(state, c.start, { bricks: c.bricksIn, record: false, step: PHYSICS.SUBSTEP });
+      c.val = candVal(c.res, c.paddleX, c.offset);
+      refined++;
+    }
+    cands.sort((a, b) => b.val - a.val);
+  }
+  const beam = depth > 1 ? (omni ? (depth >= 3 ? 5 : 3) : (depth >= 3 ? 3 : 2)) : 1;
   let best = null;
   for (let k = 0; k < Math.min(beam, cands.length); k++) {
     const c = cands[k];
@@ -454,9 +512,9 @@ function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) 
   }
   // 只为最终选中的方案录一次完整轨迹（避免给全部候选分配路径数组）
   if (best && isTop && record) {
-    best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true, step: opts.step || PHYSICS.SUBSTEP });
+    best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true, step: PHYSICS.SUBSTEP });
   }
-  if (best) best.compute = { candidates: cands.length, beam: Math.min(beam, cands.length), depth };
+  if (best) best.compute = { candidates: cands.length, beam: Math.min(beam, cands.length), depth, refined };
   return best;
 }
 
@@ -501,9 +559,10 @@ export function planFlight(state, ball, opts = {}) {
   plan.compute = {
     rounds: 1 + (cc ? 1 + depth : 0),
     candidates: cc ? cc.candidates : 1,
+    refined: cc ? cc.refined : 0,
     beam: cc ? cc.beam : 0,
     depth,
-    iterations: 1 + (cc ? cc.candidates + cc.beam * depth : 0),
+    iterations: 1 + (cc ? cc.candidates + (cc.refined || 0) + cc.beam * depth : 0),
     offset: plan.offset,
   };
   return plan;
@@ -569,7 +628,8 @@ export function planMultiCatch(state, infos, opts = {}) {
         r, type: f.ball.type || 'normal', combo: f.ball.combo || 0,
       };
       const rr = simShot(state, start, {
-        bricks: state.bricks.map(b => ({ ...b })), record: false, step: ROUGH_STEP,
+        bricks: state.bricks.map(b => ({ ...b })), record: false,
+        step: opts.omni ? PHYSICS.SUBSTEP : ROUGH_STEP,
       });
       const rv = shotValue(rr, strat);
       value += rv;
@@ -602,10 +662,11 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
   const samples = opts.launchSamples || 37;
   const record = opts.record !== false;
 
-  const evalPx = (px, doRecord, doDepth) => {
+  const evalPx = (px, doRecord, doDepth, exact = false) => {
     let bricks = state.bricks.map(b => ({ ...b }));
     const flights = [];
     let value = 0, cleared = false;
+    const step = (doRecord || exact) ? PHYSICS.SUBSTEP : ROUGH_STEP;
     for (let k = 0; k < n; k++) {
       const b = stuck[k];
       const r = b.r || R;
@@ -618,7 +679,7 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
         vx: Math.sin(angle) * state.speed, vy: -Math.cos(angle) * state.speed,
         r, type: b.type || 'normal', combo: 0,
       };
-      const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20, step: doRecord ? PHYSICS.SUBSTEP : ROUGH_STEP });
+      const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20, step });
       bricks = res.bricks;
       value += shotValue(res, strat);
       flights.push(res);
@@ -642,20 +703,33 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
   }
   cands.sort((a, b) => b.baseValue - a.baseValue);
 
+  // OMNI 引擎：对粗筛前 8 名用真实子步 1/240s 精算，修正高速弹道偏差后重新排序
+  let refined = 0;
+  if (opts.omni) {
+    const topN = Math.min(8, cands.length);
+    for (let k = 0; k < topN; k++) {
+      const c = cands[k];
+      const ev = evalPx(c.paddleX, false, 1, true);
+      c.flights = ev.flights; c.baseValue = ev.baseValue; c.value = ev.value; c.cleared = ev.cleared;
+      refined++;
+    }
+    cands.sort((a, b) => b.baseValue - a.baseValue);
+  }
+
   // 第二轮：对前几名做前瞻，选出总价值最高者
   let chosen = cands[0];
-  if (depth > 1) {
-    const beam = depth >= 3 ? 3 : 2;
+  const beam = opts.omni ? (depth >= 3 ? 5 : 3) : (depth >= 3 ? 3 : 2);
+  if (depth > 1 || opts.omni) {
     let bestTotal = -Infinity;
     for (let k = 0; k < Math.min(beam, cands.length); k++) {
       const c = cands[k];
-      const ev = evalPx(c.paddleX, false, depth);
+      const ev = evalPx(c.paddleX, false, depth, true);
       c.flights = ev.flights; c.bounce = ev.bounce; c.value = ev.value; c.cleared = ev.cleared;
       if (ev.value > bestTotal) { bestTotal = ev.value; chosen = c; }
     }
   }
   // 第三轮：按需重算一次带轨迹记录的最终方案
-  const finalC = record ? evalPx(chosen.paddleX, true, depth) : chosen;
+  const finalC = record ? evalPx(chosen.paddleX, true, depth, true) : chosen;
 
   const chain = chainOf(finalC.bounce);
   const plan = {
@@ -668,14 +742,15 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
     total: combine([...finalC.flights, ...chain]),
     planned: chain.length,
   };
-  const beamUsed = depth > 1 ? Math.min(depth >= 3 ? 3 : 2, cands.length) : 1;
+  const beamUsed = (depth > 1 || opts.omni) ? Math.min(beam, cands.length) : 1;
   plan.compute = {
     rounds: 3,
     samples,
     evaluated: cands.length,
+    refined,
     beam: beamUsed,
     depth,
-    iterations: samples + beamUsed + 1,
+    iterations: samples + refined + beamUsed + 1,
     topValue: cands[0].baseValue,
     chosenValue: chosen.baseValue,
     paddleX: finalC.paddleX,

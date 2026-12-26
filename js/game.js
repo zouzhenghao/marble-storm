@@ -4,7 +4,7 @@ import {
   ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS, FALL, FRENZY, TRIAL, DEEP, CUSTOM_DEFAULT,
 } from './config.js';
 import { clamp, rand, pick, randInt, TAU } from './utils.js';
-import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
+import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed, deflectDeepWall } from './physics.js';
 import { Ball, Paddle, Brick, PowerUp, Laser, LevelBuilder, RogueBuilder, EndlessBuilder, FallBuilder, FrenzyBuilder } from './entities.js';
 import { Effects } from './particles.js';
 
@@ -620,9 +620,9 @@ export class Game {
     best.runs = (best.runs || 0) + 1;
     this.save.save();
     this._resetBattleCounters();
-    const px = (this.paddle && this.paddle.x) || 240;
+    // AI 专属模式：固定居中开局，避免沿用上一局挡板位置造成结果不可复现
     this.paddle = new Paddle();
-    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * this.paddleMul / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * this.paddleMul / 2 - 0.1);
+    this.paddle.x = VIEW.W / 2;
     this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
     this.paddle.targetX = this.paddle.x;
     this.balls = []; this.powerups = []; this.lasers = []; this.bricks = [];
@@ -854,9 +854,9 @@ export class Game {
     best.runs = (best.runs || 0) + 1;
     this.save.save();
     this._resetBattleCounters();
-    const px = (this.paddle && this.paddle.x) || 240;
+    // AI 专属模式：固定居中开局，避免沿用上一局挡板位置造成结果不可复现
     this.paddle = new Paddle();
-    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * DEEP.PADDLE_MUL / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * DEEP.PADDLE_MUL / 2 - 0.1);
+    this.paddle.x = VIEW.W / 2;
     this.paddle.setWidth(PHYSICS.PADDLE_W * DEEP.PADDLE_MUL);
     this.paddle.targetX = this.paddle.x;
     this.balls = []; this.powerups = []; this.lasers = []; this.bricks = [];
@@ -1564,6 +1564,12 @@ export class Game {
           this._hitBrick(br, ball, false);
           if (this.state !== 'playing') break;
           if (isPierce || isFire) { ball.vx = preVx; ball.vy = preVy; }
+          // 极限深算漏斗钢墙：从上方撞钢墙顶面时朝唯一缺口导流，避免弹珠困在上层腔体
+          if (this.mode === 'deep' && br.deepWall && normal.ny === -1 && this.deep) {
+            const step = PHYSICS.BRICK_W + PHYSICS.BRICK_GAP;
+            const gapCenter = this._gridX(this.deep.gapCol) + step / 2;
+            deflectDeepWall(ball, gapCenter, step - PHYSICS.BRICK_GAP / 2);
+          }
         }
       }
       if (this.state !== 'playing') break;
@@ -2432,74 +2438,83 @@ export class Game {
       const sl = this.trialSlow, info = sl.info || {};
       const isDeep = !!(sl.deep || this.mode === 'deep');
       const prog = clamp((this.time - sl.start) / Math.max(0.01, sl.end - sl.start), 0, 1);
+      const disp = (this.save && this.save.data && this.save.data.display) || {};
+      const showRedline = disp.redline !== false;
+      const showCommentary = disp.commentary !== false;
+      const showEngine = disp.engine !== false;
+      const reach = clamp(info.humanReach ?? 0, 0, VIEW.W / 2);
+      const px = this.paddle.x;
+      const aiX = clamp(info.aiX ?? px, PHYSICS.WALL_LEFT + 20, PHYSICS.WALL_RIGHT - 20);
       ctx.save();
       // 慢放边框
       ctx.strokeStyle = '#7fd3ff'; ctx.lineWidth = 2; ctx.globalAlpha = 0.75;
       ctx.strokeRect(3, 3, VIEW.W - 6, VIEW.H - 6);
-      // 人类可达区（以当前挡板为中心，人类在剩余时间内最多能移动的距离）
-      const reach = clamp(info.humanReach ?? 0, 0, VIEW.W / 2);
-      const px = this.paddle.x;
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = 'rgba(255,91,108,0.14)';
-      ctx.fillRect(clamp(px - reach, PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT), PHYSICS.PADDLE_Y - 22,
-        clamp(reach * 2, 0, PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT), 46);
-      ctx.strokeStyle = '#ff5e6c'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
-      ctx.strokeRect(clamp(px - reach, PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT), PHYSICS.PADDLE_Y - 22,
-        clamp(reach * 2, 0, PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT), 46);
-      ctx.setLineDash([]);
-      // AI 目标落位标记
-      const aiX = clamp(info.aiX ?? px, PHYSICS.WALL_LEFT + 20, PHYSICS.WALL_RIGHT - 20);
-      ctx.globalAlpha = 0.95;
-      ctx.strokeStyle = '#7fd3ff'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(aiX, PHYSICS.PADDLE_Y - 38); ctx.lineTo(aiX, PHYSICS.PADDLE_Y + 22); ctx.stroke();
-      ctx.fillStyle = '#7fd3ff';
-      ctx.beginPath(); ctx.moveTo(aiX, PHYSICS.PADDLE_Y - 40); ctx.lineTo(aiX - 5, PHYSICS.PADDLE_Y - 48); ctx.lineTo(aiX + 5, PHYSICS.PADDLE_Y - 48); ctx.closePath(); ctx.fill();
-      ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText('AI 已就位', aiX, PHYSICS.PADDLE_Y + 36);
+      if (showRedline) {
+        // 人类可达区（以当前挡板为中心，人类在剩余时间内最多能移动的距离）
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = 'rgba(255,91,108,0.14)';
+        ctx.fillRect(clamp(px - reach, PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT), PHYSICS.PADDLE_Y - 22,
+          clamp(reach * 2, 0, PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT), 46);
+        ctx.strokeStyle = '#ff5e6c'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+        ctx.strokeRect(clamp(px - reach, PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT), PHYSICS.PADDLE_Y - 22,
+          clamp(reach * 2, 0, PHYSICS.WALL_RIGHT - PHYSICS.WALL_LEFT), 46);
+        ctx.setLineDash([]);
+        // AI 目标落位标记
+        ctx.globalAlpha = 0.95;
+        ctx.strokeStyle = '#7fd3ff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(aiX, PHYSICS.PADDLE_Y - 38); ctx.lineTo(aiX, PHYSICS.PADDLE_Y + 22); ctx.stroke();
+        ctx.fillStyle = '#7fd3ff';
+        ctx.beginPath(); ctx.moveTo(aiX, PHYSICS.PADDLE_Y - 40); ctx.lineTo(aiX - 5, PHYSICS.PADDLE_Y - 48); ctx.lineTo(aiX + 5, PHYSICS.PADDLE_Y - 48); ctx.closePath(); ctx.fill();
+        ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
+        ctx.fillText('AI 已就位', aiX, PHYSICS.PADDLE_Y + 36);
+      }
 
       // 推演解说卡：逐条揭示 AI 的完成路径（深算模式展示反复迭代）
-      const steps = info.steps || [];
-      const bx = 32, by = isDeep ? 316 : 412, bw = VIEW.W - 64;
-      const bh = isDeep ? (72 + steps.length * 25 + 34) : 162;
-      ctx.globalAlpha = 0.94;
-      ctx.fillStyle = 'rgba(9,18,42,0.94)';
-      ctx.strokeStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
-      ctx.textAlign = 'left';
-      ctx.fillStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.font = 'bold 13px system-ui';
-      ctx.fillText(isDeep ? `⏱ 极限慢放 0.078× · ${info.reason || '唯一突破口'}` : `⏱ 奇点慢放 · ${info.reason || '人类不可达'}`, bx + 14, by + 24);
-      ctx.fillStyle = '#93a9cc'; ctx.font = '10px system-ui';
-      ctx.fillText(isDeep
-        ? `战术核心反复推演 · 累计 ${this.deep ? this.deep.iterations : 0} 次 · 本帧 ${info.iterations || 0} 次`
-        : '战术核心推演解说（AI 如何完成）', bx + 14, by + 40);
-      if (isDeep) {
-        // 迭代进度条：把“反复计算”的过程可视化
-        const bw2 = bw - 28;
-        const iters = info.iterations || 1;
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = 'rgba(255,255,255,0.12)';
-        ctx.fillRect(bx + 14, by + 48, bw2, 4);
-        ctx.fillStyle = '#ffd166';
-        ctx.fillRect(bx + 14, by + 48, bw2 * clamp(prog * 1.15, 0, 1), 4);
-        ctx.fillStyle = '#93a9cc'; ctx.font = '9px system-ui';
-        ctx.fillText(`${info.rounds || 3} 轮迭代 · ${info.candidates || 0} 个候选角 → 1 个突破角`, bx + 14, by + 62);
+      if (showCommentary) {
+        const steps = info.steps || [];
+        const bx = 32, by = isDeep ? 316 : 412, bw = VIEW.W - 64;
+        const bh = isDeep ? (72 + steps.length * 25 + 34) : 162;
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = 'rgba(9,18,42,0.94)';
+        ctx.strokeStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.font = 'bold 13px system-ui';
+        ctx.fillText(isDeep ? `⏱ 极限慢放 0.078× · ${info.reason || '唯一突破口'}` : `⏱ 奇点慢放 · ${info.reason || '人类不可达'}`, bx + 14, by + 24);
+        ctx.fillStyle = '#93a9cc'; ctx.font = '10px system-ui';
+        ctx.fillText(isDeep
+          ? `OMNI 最强引擎反复推演 · 累计 ${this.deep ? this.deep.iterations : 0} 次 · 本帧 ${info.iterations || 0} 次`
+          : '战术核心推演解说（AI 如何完成）', bx + 14, by + 40);
+        if (isDeep && showEngine) {
+          // 迭代进度条：把“反复计算”的过程可视化
+          const bw2 = bw - 28;
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = 'rgba(255,255,255,0.12)';
+          ctx.fillRect(bx + 14, by + 48, bw2, 4);
+          ctx.fillStyle = '#ffd166';
+          ctx.fillRect(bx + 14, by + 48, bw2 * clamp(prog * 1.15, 0, 1), 4);
+          ctx.fillStyle = '#93a9cc'; ctx.font = '9px system-ui';
+          ctx.fillText(`${info.rounds || 3} 轮迭代 · ${info.candidates || 0} 个候选角 → 1 个突破角`, bx + 14, by + 62);
+        }
+        const stepTop = isDeep ? by + 78 : by + 62;
+        const stepGap = isDeep ? 25 : 27;
+        for (let i = 0; i < steps.length; i++) {
+          if (prog < i * (isDeep ? 0.085 : 0.11)) continue;
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = i === 1 ? '#ffb3c1' : (isDeep && i === 2 ? '#ffd166' : '#e6f1ff');
+          ctx.font = isDeep ? '10.5px system-ui' : '11px system-ui';
+          ctx.fillText(steps[i], bx + 14, stepTop + i * stepGap);
+        }
+        // 图例：放在解说卡下方，避免被左下角战术核心面板遮挡；跟随红线开关
+        if (showRedline) {
+          ctx.globalAlpha = 0.95;
+          ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'left';
+          ctx.fillStyle = '#ff8fb1';
+          ctx.fillText(`■ 红色：人类可达 ±${Math.round(reach)}px`, bx + 8, by + bh + 18);
+          ctx.fillStyle = '#7fd3ff';
+          ctx.fillText(`│ 蓝色：AI 已就位 x=${Math.round(aiX)}`, bx + 8, by + bh + 34);
+        }
       }
-      const stepTop = isDeep ? by + 78 : by + 62;
-      const stepGap = isDeep ? 25 : 27;
-      for (let i = 0; i < steps.length; i++) {
-        if (prog < i * (isDeep ? 0.085 : 0.11)) continue;
-        ctx.globalAlpha = 0.95;
-        ctx.fillStyle = i === 1 ? '#ffb3c1' : (isDeep && i === 2 ? '#ffd166' : '#e6f1ff');
-        ctx.font = isDeep ? '10.5px system-ui' : '11px system-ui';
-        ctx.fillText(steps[i], bx + 14, stepTop + i * stepGap);
-      }
-      // 图例：放在解说卡下方，避免被左下角战术核心面板遮挡
-      ctx.globalAlpha = 0.95;
-      ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'left';
-      ctx.fillStyle = '#ff8fb1';
-      ctx.fillText(`■ 红色：人类可达 ±${Math.round(reach)}px`, bx + 8, by + bh + 18);
-      ctx.fillStyle = '#7fd3ff';
-      ctx.fillText(`│ 蓝色：AI 已就位 x=${Math.round(aiX)}`, bx + 8, by + bh + 34);
       ctx.restore();
     }
 

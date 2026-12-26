@@ -86,6 +86,27 @@ export function collidePaddle(ball, paddle, control = 1) {
   return true;
 }
 
+/**
+ * 极限深算「漏斗钢墙」：弹珠从上方落到固定钢墙顶面时，按斜面导流朝唯一缺口偏转，
+ * 保证进入上层腔体的弹珠最终能从缺口返回挡板，避免卡在钢墙上方导致 AI 无法接管。
+ * 真实战斗与战术核心推演共用，确保 1:1 对齐。
+ */
+export function deflectDeepWall(ball, gapCenter, gapHalf = 55) {
+  const sp = Math.hypot(ball.vx, ball.vy) || 1;
+  const dir = gapCenter >= ball.x ? 1 : -1;
+  const dist = Math.abs(gapCenter - ball.x);
+  if (dist <= gapHalf + 75) {
+    // 漏斗入口：贴着钢墙顶面滑向缺口，随后直接下落穿缝返回挡板
+    ball.vx = dir * sp * 0.96;
+    ball.vy = sp * 0.28;
+  } else {
+    // 远处钢墙：斜面朝缺口导流，下一次撞击会更接近缺口
+    ball.vx = dir * sp * 0.82;
+    ball.vy = -sp * 0.57;
+  }
+  normalizeSpeed(ball, sp);
+}
+
 /** 保持球速率恒定在某个值 */
 export function normalizeSpeed(ball, speed) {
   const s = Math.hypot(ball.vx, ball.vy);

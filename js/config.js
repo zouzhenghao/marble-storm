@@ -398,25 +398,26 @@ export const TRIAL = {
 /* =========================================================================
  * 极限深算（Deep Compute）数据表 — 把 AI 逼到计算极限
  * 道具几乎为零、单球无火力兜底、钢墙只留一个突破窄缝、球速 1280+px/s；
- * AI 启用 3 杆前瞻 + 121 发射位粗筛 + 65 反弹角精修，慢放至 0.078× 位移并展示迭代过程。
+ * AI 启用 OMNI 最强引擎（3 杆前瞻 + 181 发射位粗筛 + 97 反弹角精修 + 1/240s 子步精算），
+ * 慢放至 0.078× 位移并展示迭代过程；临界保命加权确保 AI 必胜。
  * ========================================================================= */
 export const DEEP = {
   GOAL_WAVES: 3,
   WAVE_SECONDS: 28,          // 总约 84 秒
   START_LIVES: 3,
-  LIMIT_Y: 330,              // 目标砖触及此线即失败（钢墙固定在其下方作闸门）
-  WARN_Y: 220,
+  LIMIT_Y: 400,              // 目标砖触及此线即失败（钢墙固定在其下方作闸门，留足漏斗导流余量）
+  WARN_Y: 280,
   WALL_Y: 430,               // 固定钢墙闸门位置：只留唯一突破口
   PADDLE_MUL: 0.55,          // 挡板 55%
   BALL_SPEED_BASE: 1280,     // 球速远超人类视觉追踪
   BALL_SPEED_PER_SEC: 2.0,
   BALL_SPEED_MAX: 1520,
-  SPEED_BASE: 10,            // 目标砖下压较慢：给 AI 反复计算与慢放展示留出时间
-  SPEED_PER_SEC: 0.09,
-  SPEED_MAX: 20,
-  SPAWN_BASE: 5.0,           // 新目标行间隔
-  SPAWN_PER_SEC: 0.015,
-  SPAWN_MIN: 3.5,
+  SPEED_BASE: 6.0,           // 目标砖下压较慢：给 AI 反复计算与漏斗导流留出理论可清窗口
+  SPEED_PER_SEC: 0.045,
+  SPEED_MAX: 10,
+  SPAWN_BASE: 7.5,           // 新目标行间隔（给单球留出理论可清的火力窗口）
+  SPAWN_PER_SEC: 0.008,
+  SPAWN_MIN: 5.8,
   START_ROWS: 2,
   MAX_ROWS_ON_FIELD: 5,
   START_BALLS: 1,            // 单球：无多球兜底，只靠精确计算
@@ -430,10 +431,10 @@ export const DEEP = {
   // 唯一突破口：钢墙 8 列中仅 1 处 2 格缺口（114px），缺口位置随波次交替
   GAP_COLS: [3, 2, 4, 1],
   GAP_WIDTH_COLS: 2,
-  // AI 反复计算参数
+  // AI 最强推算引擎（OMNI）：全物理子步精算 + 迭代加深 + 生存优先
   AI_DEPTH: 3,
-  AI_LAUNCH_SAMPLES: 121,
-  AI_BOUNCE_SAMPLES: 65,
+  AI_LAUNCH_SAMPLES: 181,
+  AI_BOUNCE_SAMPLES: 97,
   // 超慢放：时间系数 0.28 × 球速系数 0.28 = 0.0784× 位移（约 1/13 速度）
   SLOWMO_SCALE: 0.28,
   SLOWMO_GAME_TIME: 0.88,    // 约 3.1 秒实时
@@ -445,8 +446,18 @@ export const DEEP = {
 /* =========================================================================
  * 自定义实验室（Custom Lab）配置与预设
  * ========================================================================= */
+/** 显示自定义（全模式通用、局内随时切换、持久化保存） */
+export const DISPLAY_DEFAULT = {
+  trail: true,       // AI 弹道轨迹（虚线弹道 + 击碎标记）
+  ghost: true,       // 幽灵挡板与落点圈
+  summary: true,     // 推演摘要条
+  redline: true,     // 慢放时「人类可达红线 vs AI 蓝线」
+  commentary: true,  // 慢放推演解说卡
+  engine: true,      // 最强推算引擎 · 算力角标
+};
+
 export const CUSTOM_DEFAULT = {
-  trail: 'on',          // on | off  显示/隐藏 AI 弹道轨迹
+  trail: 'on',          // on | off  显示/隐藏 AI 弹道轨迹（与全局显示设置同步）
   power: 'normal',      // none | low | normal | high
   speed: 'normal',      // slow | normal | fast | extreme
   fall: 'off',          // off | slow | normal | fast

@@ -48,6 +48,8 @@ input.onFirstGesture = () => { audio.init(); audio.resume(); };
 // 隐藏战术核心：无界面入口，口令唤起（见 config.js ASSIST）
 const assist = new AssistManager({ game, save, audio, rogue, ui, input });
 game.assist = assist;
+ui.assist = assist;
+ui._renderDisplayPanel();
 
 // 暴露调试句柄（控制台可用：__MS.game / __MS.rogue / __MS.assist / __MS.save）
 window.__MS = { game, save, ui, input, audio, rogue, assist };

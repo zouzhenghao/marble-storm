@@ -1,5 +1,5 @@
 /** storage.js — 本地存档：进度、升级、成就、排行榜 + 裂隙远征（星尘/天赋/图鉴/远征榜） */
-import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS, META_UPGRADES, CUSTOM_DEFAULT } from './config.js';
+import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS, META_UPGRADES, CUSTOM_DEFAULT, DISPLAY_DEFAULT } from './config.js';
 
 const DEFAULT = {
   version: 3,
@@ -45,6 +45,9 @@ const DEFAULT = {
   deepBest: { bestWave: 0, bestScore: 0, wins: 0, runs: 0 },
   deepLeaderboard: [],       // [{name, score, wave, date}]
 
+  // ── 自定义显示（全模式通用） ──
+  display: { ...DISPLAY_DEFAULT },
+
   // ── 自定义实验室 ──
   customConfig: { ...CUSTOM_DEFAULT },
 };
@@ -71,6 +74,7 @@ const fresh = () => ({
   frenzyBest: { ...DEFAULT.frenzyBest },
   trialBest: { ...DEFAULT.trialBest },
   deepBest: { ...DEFAULT.deepBest },
+  display: { ...DEFAULT.display },
   customConfig: { ...DEFAULT.customConfig },
   leaderboard: [],
   rogueLeaderboard: [],
@@ -99,6 +103,7 @@ export class SaveManager {
       merged.frenzyBest = deepMerge(DEFAULT.frenzyBest, parsed.frenzyBest || {});
       merged.trialBest = deepMerge(DEFAULT.trialBest, parsed.trialBest || {});
       merged.deepBest = deepMerge(DEFAULT.deepBest, parsed.deepBest || {});
+      merged.display = deepMerge(DEFAULT.display, parsed.display || {});
       merged.customConfig = deepMerge(DEFAULT.customConfig, parsed.customConfig || {});
       merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
       if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
@@ -127,6 +132,14 @@ export class SaveManager {
     try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignore */ }
     this.data = fresh();
     this.save();
+  }
+
+  /** 显示自定义：局内随时开关轨迹 / 幽灵板 / 摘要 / 红线 / 解说 / 算力角标 */
+  setDisplay(key, val) {
+    if (!(key in DISPLAY_DEFAULT)) return false;
+    this.data.display[key] = !!val;
+    this.save();
+    return true;
   }
 
   /* ---------------- 经典模式 ---------------- */

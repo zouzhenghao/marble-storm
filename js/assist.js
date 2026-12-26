@@ -11,7 +11,7 @@
  * 隐秘性：界面无任何入口；输入口令（默认 xingyuan）或连点舞台右上角 5 下唤起，
  * 再次输入口令休眠；仅当前页面会话有效，不写入存档。
  */
-import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS, TRIAL, DEEP } from './config.js';
+import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS, TRIAL, DEEP, FRENZY } from './config.js';
 import { readState, planLaunch, planFlight, planMultiCatch, simShot, predictPowerup } from './assist_engine.js';
 import { clamp } from './utils.js';
 
@@ -35,15 +35,16 @@ export class AssistManager {
     this.mode = 'observe';     // observe 预判 | paddle 自动板 | auto 全自动
     this.strategy = 'smart';   // smart | clear | score | combo
     this.depth = 1;            // 前瞻杆数 1..3
-    this.showTrail = true;
+    this.showTrail = save?.data?.display?.trail !== false;
     this.autoLaser = true;
     this.autoFlow = true;
     this.autoLaunch = true;
     this.god = false;
     this.trialLocked = false;      // 强制接管锁定标记（奇点试炼 / 极限深算 / 自定义演示）
     this.lockedMode = null;
-    this.launchSamples = 37;       // 发射位粗筛采样数（深算模式 121）
-    this.bounceSamples = 33;       // 接球反弹角采样数（深算模式 65）
+    this.omni = true;              // 最强推算引擎：真实子步精算 + 迭代加深 + 生存优先
+    this.launchSamples = 37;       // 发射位粗筛采样数（深算模式 181）
+    this.bounceSamples = 33;       // 接球反弹角采样数（深算模式 97）
     this._savedTrialCfg = null;
 
     this.plan = null;
@@ -51,6 +52,7 @@ export class AssistManager {
     this.targetX = null;
     this.puTarget = null;     // 正在顺路去接的道具 { x, t, type, id }
     this._tLandRemain = null; this._tLandAt = 0; // 挡板收敛用的剩余到达时间
+    this._zeroKillStreak = 0; this._lastOffset = null; // 空杆反重复：避免同一偏移无限循环
     this._pvx = 0;            // 平滑挡板的当前速度
     this._ghostX = null;      // 幽灵挡板平滑位置
     this._clock = 0; this._sig = ''; this._planAt = -99; this._dwell = 0; this._laserCd = 0; this._planMs = 0;
@@ -94,6 +96,11 @@ export class AssistManager {
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = typeof e.key === 'string' ? e.key : '';
+      // T 键：局内一键切换弹道轨迹显示 / 隐藏（任何模式、锁定模式同样可用）
+      if ((k === 't' || k === 'T') && !e.repeat && this.game.state === 'playing') {
+        this.ui?.toggleTrail?.(); e.preventDefault();
+        return;
+      }
       if (this.unlocked && (k === 'h' || k === 'H') && !e.repeat) {
         this._togglePanel(); e.preventDefault(); this._buf = '';
         return;
@@ -187,7 +194,7 @@ export class AssistManager {
       this._savedTrialCfg = {
         strategy: this.strategy, depth: this.depth, showTrail: this.showTrail,
         autoLaunch: this.autoLaunch, autoFlow: this.autoFlow, autoLaser: this.autoLaser, god: this.god,
-        launchSamples: this.launchSamples, bounceSamples: this.bounceSamples,
+        omni: this.omni, launchSamples: this.launchSamples, bounceSamples: this.bounceSamples,
       };
       if (!this.unlocked) {
         this.unlocked = true;
@@ -197,8 +204,9 @@ export class AssistManager {
       this.mode = 'auto';
       this.strategy = opts.strategy || 'clear';
       this.depth = opts.depth || (mode === 'deep' ? DEEP.AI_DEPTH : 2);
-      this.launchSamples = opts.launchSamples || (mode === 'deep' ? DEEP.AI_LAUNCH_SAMPLES : 37);
-      this.bounceSamples = opts.bounceSamples || (mode === 'deep' ? DEEP.AI_BOUNCE_SAMPLES : 33);
+      this.omni = true;
+      this.launchSamples = opts.launchSamples || (mode === 'deep' ? DEEP.AI_LAUNCH_SAMPLES : 121);
+      this.bounceSamples = opts.bounceSamples || (mode === 'deep' ? DEEP.AI_BOUNCE_SAMPLES : 65);
       this.showTrail = opts.trail !== undefined ? (opts.trail !== 'off') : true;
       this.autoLaunch = true;
       this.autoFlow = true;
@@ -206,13 +214,17 @@ export class AssistManager {
       this.god = false;
       this._sig = ''; this.plan = null; this.launchPlan = null; this.targetX = null;
       this._dwell = 0; this._pvx = 0; this._ghostX = null;
+      // 清空上一局残留的收敛/过场状态，保证新一局开局完全可复现
+      this._tLandRemain = null; this._tLandAt = 0;
+      this._zeroKillStreak = 0; this._lastOffset = null;
+      this._flowCur = null; this._flowT = 0; this._flowStage = -1;
+      this._prevState = '';
       this.ui?.toast(message, '#7fd3ff', 3200);
     } else {
       if (this._savedTrialCfg) {
         Object.assign(this, this._savedTrialCfg);
         this._savedTrialCfg = null;
       }
-      this.launchSamples = 37; this.bounceSamples = 33;
       this._sig = ''; this.plan = null; this.launchPlan = null;
     }
     if (this.hint) this.hint.title = this._hintTitle();
@@ -221,7 +233,7 @@ export class AssistManager {
   }
 
   lockTrial(on) { this._lockCore(on, 'trial', '🤖 奇点协议：战术核心锁定接管 · 手操与作弊开关已禁用'); }
-  lockDeep(on) { this._lockCore(on, 'deep', '🧮 极限深算：3 杆前瞻 + 121 发射位反复推演 · 超慢放解说启动'); }
+  lockDeep(on) { this._lockCore(on, 'deep', '🧮 极限深算：OMNI 引擎 · 3 杆前瞻 + 181 发射位 × 97 反弹角反复推演 · 超慢放解说启动'); }
   lockCustom(on, cfg) {
     this._lockCore(on, 'custom', '🤖 自定义演示：战术核心接管中',
       on ? { strategy: cfg?.aiStrategy, depth: cfg?.aiDepth, trail: cfg?.trail } : {});
@@ -263,7 +275,9 @@ export class AssistManager {
 
   _act(kind, val) {
     const g = this.game;
-    if (this.trialLocked && kind !== 'collapse') {
+    // 锁定模式只禁算略/作弊，显示自定义（轨迹等）始终允许玩家切换
+    const displayAct = kind === 'collapse' || kind === 'showTrail' || kind === 'display';
+    if (this.trialLocked && !displayAct) {
       this.ui?.toast('🤖 奇点协议锁定：战术核心参数不可更改', '#7fd3ff', 1600);
       return;
     }
@@ -278,7 +292,8 @@ export class AssistManager {
         this.strategy = val; this._sig = ''; this.plan = null; this.launchPlan = null; break;
       case 'depth':
         this.depth = clamp(Number(val) || 1, 1, 3); this._sig = ''; this.plan = null; this.launchPlan = null; break;
-      case 'showTrail': this.showTrail = !this.showTrail; break;
+      case 'showTrail': this.ui?.toggleTrail?.(); break;
+      case 'display': this.ui?.setDisplay?.(val, !this.save?.data?.display?.[val]); break;
       case 'autoLaser': this.autoLaser = !this.autoLaser; break;
       case 'autoLaunch': this.autoLaunch = !this.autoLaunch; this._dwell = 0; break;
       case 'autoFlow': this.autoFlow = !this.autoFlow; this._flowCur = null; this._flowStage = -1; break;
@@ -444,19 +459,22 @@ export class AssistManager {
     const lock = this.trialLocked;
     const lockTitle = this.lockedMode === 'deep' ? '极限深算' : (this.lockedMode === 'custom' ? 'AI 演示' : '奇点协议');
     const lockDesc = this.lockedMode === 'deep'
-      ? '🧮 锁定接管 · 3 杆前瞻 · 121 发射位 · 65 反弹角 · 超慢放'
-      : '🤖 战术核心锁定接管 · 清场策略 · 2 杆前瞻 · 禁止手操与作弊';
+      ? `🧮 OMNI 最强引擎 · ${DEEP.AI_DEPTH} 杆前瞻 · ${DEEP.AI_LAUNCH_SAMPLES} 发射位 · ${DEEP.AI_BOUNCE_SAMPLES} 反弹角 · 1/240s 精算`
+      : '🤖 OMNI 最强引擎锁定接管 · 子步精算 · 禁止手操与作弊';
+    const disp = this.save?.data?.display || {};
+    const db = k => `<button class="as-b ${disp[k] ? 'on' : ''}" data-as="display" data-val="${k}">${{ trail: '轨迹', ghost: '幽灵', summary: '摘要', redline: '红线', commentary: '解说', engine: '算力' }[k]}</button>`;
     p.innerHTML = `
-      <div class="as-head"><span class="as-dot"></span><b>${lock ? lockTitle : '战术核心'}</b><span class="as-tag">AI</span><button class="as-min" data-as="collapse" title="折叠">—</button></div>
+      <div class="as-head"><span class="as-dot"></span><b>${lock ? lockTitle : '战术核心'}</b><span class="as-tag">OMNI</span><button class="as-min" data-as="collapse" title="折叠">—</button></div>
       ${lock ? `<div class="as-plan" style="color:#7fd3ff">${lockDesc}</div>` : ''}
       ${lock ? '' : `
       <div class="as-seg">${m('observe', '预判')}${m('paddle', '自动板')}${m('auto', '全自动')}</div>
       <div class="as-row"><span class="as-lb">策略</span><div class="as-chips">${s('smart')}${s('clear')}${s('score')}${s('combo')}</div></div>
       <div class="as-row"><span class="as-lb">前瞻</span><div class="as-chips">${d(1)}${d(2)}${d(3)}</div></div>
-      <div class="as-row"><span class="as-lb">开关</span><div class="as-chips">${t('showTrail', '轨迹')}${t('autoLaunch', '发射')}${t('autoLaser', '开火')}${t('autoFlow', '过场')}${t('god', '无敌')}</div></div>`}
+      <div class="as-row"><span class="as-lb">开关</span><div class="as-chips">${t('autoLaunch', '发射')}${t('autoLaser', '开火')}${t('autoFlow', '过场')}${t('god', '无敌')}</div></div>`}
+      <div class="as-row"><span class="as-lb">显示</span><div class="as-chips">${db('trail')}${db('ghost')}${db('summary')}${db('redline')}${db('commentary')}${db('engine')}</div></div>
       <div class="as-plan" id="asPlan">—</div>
       ${lock ? '' : `<div class="as-row"><span class="as-lb">快捷</span><div class="as-chips"><button class="as-b" data-as="heal">♥+1</button>${rogue ? '<button class="as-b" data-as="coins">🪙+100</button>' : ''}<button class="as-b danger" data-as="clear">✸清屏</button></div></div>`}
-      <div class="as-foot">${lock ? 'AI 专属试炼 · 通关后自动解锁' : `口令 ${ASSIST.PASSPHRASE} · H 折叠 · 仅本次会话`}</div>`;
+      <div class="as-foot">${lock ? 'AI 专属试炼 · 显示项可随时切换 · 通关后解锁' : `口令 ${ASSIST.PASSPHRASE} · T 切轨迹 · H 折叠`}</div>`;
   }
 
   _pickText() {
@@ -586,17 +604,29 @@ export class AssistManager {
     }
     const want = this.mode !== 'observe';
     this._tLandRemain = null;
+    // 临界保命：最低砖逼近失控线时，OMNI 引擎自动升级采样密度与清底策略
+    const limitY = g.mode === 'deep' ? DEEP.LIMIT_Y : (g.mode === 'trial' ? TRIAL.LIMIT_Y : (g.fall || g.frenzy ? FRENZY.LIMIT_Y : Infinity));
+    let lowestBottom = -Infinity;
+    for (const br of g.bricks) {
+      if (!br.alive || br.steel || br.isBoss || br.guard) continue;
+      if (br.y + br.h / 2 > lowestBottom) lowestBottom = br.y + br.h / 2;
+    }
+    const critical = (g.mode === 'deep' || g.mode === 'trial' || g.mode === 'fall' || g.mode === 'frenzy')
+      && limitY - lowestBottom < 110;
+    const strat = critical ? 'clear' : this.strategy;
+    const launchN = critical ? Math.round(this.launchSamples * 1.35) : this.launchSamples;
+    const bounceN = critical ? Math.round(this.bounceSamples * 1.35) : this.bounceSamples;
 
     /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
     if (stuck.length && !flying.length) {
       const fallRows = g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0);
       const rev = g.bricksLeft * 1000 + fallRows * 10000 + (g.boss ? Math.max(0, g.boss.hp) : 0);
-      const sig = `L|${g.mode}|${g.levelIndex}|${g.wave}|${fallRows}|${this.strategy}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
+      const sig = `L|${g.mode}|${g.levelIndex}|${g.wave}|${fallRows}|${strat}|${critical}|${this.depth}|${stuck.length}|${stuck.map(b => b.type).join(',')}`;
       if (!this.launchPlan || this._sig !== sig || this.launchPlan.rev !== rev || (this._clock - (this.launchPlan.at || 0) > 0.45)) {
         const t0 = performance.now();
         const state = readState(g);
         const lp = planLaunch(state, stuck.map(b => ({ type: b.type, r: b.r })), g.launchAngle,
-          { strategy: this.strategy, depth: this.depth, record: this.showTrail, launchSamples: this.launchSamples });
+          { strategy: strat, depth: this.depth, record: this.showTrail, launchSamples: launchN, omni: this.omni });
         this._planMs = performance.now() - t0;
         g.recordDeepCompute?.(lp.compute ? lp.compute.iterations : 0);
         this._lastCompute = lp.compute || null;
@@ -624,13 +654,14 @@ export class AssistManager {
     if (flying.length) {
       const state = readState(g);
       const infos = [];
+      const infoStep = this.omni ? PHYSICS.SUBSTEP : (1 / 150);
       for (const b of flying) {
-        const res = simShot(state, ballStart(b), { record: false, maxTime: 20, step: 1 / 150 });
+        const res = simShot(state, ballStart(b), { record: false, maxTime: 20, step: infoStep });
         infos.push({ ball: b, res });
       }
       const landers = infos.filter(f => f.res.end === 'landing');
       landers.sort((a, b) => a.res.landing.t - b.res.landing.t);
-      const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0)}|${this.strategy}|${this.depth}`;
+      const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0)}|${strat}|${critical}|${this.depth}`;
 
       if (!landers.length) {
         // 这一杆内会清场或超时：不需要挡板接球，只显示飞行轨迹
@@ -669,11 +700,15 @@ export class AssistManager {
 
       if (need) {
         const t0 = performance.now();
-        const opts = { strategy: this.strategy, depth: this.depth, record: true, bounceSamples: this.bounceSamples };
+        const opts = { strategy: strat, depth: this.depth, record: true, bounceSamples: bounceN, omni: this.omni };
         let local = false;
-        if (near && sameTarget && cur.paddleX != null) {
+        if (this._zeroKillStreak >= 2 && (g.mode === 'deep' || g.mode === 'trial')) {
+          opts.depth = Math.max(3, opts.depth);
+          opts.avoidOffset = this._lastOffset;
+        }
+        if (near && sameTarget && cur.paddleX != null && !(this._zeroKillStreak >= 1 && opts.avoidOffset != null)) {
           opts.depth = 1; // 近身修正只微调这一次接球反弹，避免重算前瞻拖慢帧率
-          opts.local = { center: cur.offset, range: 0.22, n: 7 };
+          opts.local = this.omni ? { center: cur.offset, range: 0.14, n: 13 } : { center: cur.offset, range: 0.22, n: 7 };
           local = true;
         }
         const fp = planFlight(state, ballStart(primary.ball), opts);
@@ -681,6 +716,10 @@ export class AssistManager {
         g.recordDeepCompute?.(fp.compute ? fp.compute.iterations : 0);
         this._lastCompute = fp.compute || null;
         fp.primaryId = primary.ball.id; fp.sigBase = baseSig; fp.local = local; fp.tLanding = primary.res.landing.t;
+        // 空杆反重复：连续零击碎时强制换偏移，跳出「同一接球角无限循环」
+        const killsNow = fp.summary?.now?.kills || 0;
+        this._zeroKillStreak = killsNow > 0 ? 0 : this._zeroKillStreak + 1;
+        if (fp.offset != null) this._lastOffset = fp.offset;
         fp.others = [];
         for (const f of infos) {
           if (f.ball.id === primary.ball.id) continue;
@@ -688,7 +727,7 @@ export class AssistManager {
           fp.others.push({ id: f.ball.id, path: rr.path, end: rr.end, landing: rr.landing, marks: rr.marks });
         }
         // 非近身修正时：若上一方案明显更优且落点接近，保持原方案避免挡板来回抖动
-        const keepOld = !local && cur && cur.kind === 'flight' && !cur.flightOnly
+        const keepOld = !local && !opts.avoidOffset && cur && cur.kind === 'flight' && !cur.flightOnly
           && cur.sigBase === baseSig && cur.primaryId === primary.ball.id
           && cur.planValue && fp.value < cur.planValue * 0.99
           && cur.flight && cur.flight.landing && fp.flight && fp.flight.landing
@@ -699,8 +738,8 @@ export class AssistManager {
         if (landers.length >= 2 && !local) {
           const soon = landers.filter(f => f.res.landing.t < 1.2);
           if (soon.length >= 2) {
-            const samples = g.mode === 'frenzy' ? Math.max(14, 24 - soon.length) : 24;
-            const multi = planMultiCatch(state, infos, { strategy: this.strategy, samples });
+            const samples = g.mode === 'frenzy' ? Math.max(14, 24 - soon.length) : (this.omni ? 36 : 24);
+            const multi = planMultiCatch(state, infos, { strategy: strat, samples, omni: this.omni });
             if (multi && multi.paddleX != null && multi.caught >= 2) {
               // 只有在协同位确实更优（接住更多球）时才覆盖，避免为追覆盖牺牲主球高价值反弹
               const primaryCatch = infos.filter(f => f.res.end === 'landing' && f.res.landing
@@ -797,7 +836,7 @@ export class AssistManager {
     const aiX = this.targetX;
     const steps = [
       `① 唯一突破口：钢墙仅第 ${g.deep.gapCol + 1}-${g.deep.gapCol + 2} 列留 ${(PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) * 2 - PHYSICS.BRICK_GAP}px 缝，球速 ${Math.round(g.ballSpeed)}px/s`,
-      `② 反复计算：本帧 ${iterations} 次推演（${c.rounds || 3} 轮 · ${DEEP.AI_LAUNCH_SAMPLES} 发射位 / ${c.candidates || DEEP.AI_BOUNCE_SAMPLES} 反弹角 / 3 杆前瞻）`,
+      `② 反复计算：本帧 ${iterations} 次推演（OMNI 引擎 · ${DEEP.AI_LAUNCH_SAMPLES} 发射位 / ${c.candidates || DEEP.AI_BOUNCE_SAMPLES} 反弹角 / ${DEEP.AI_DEPTH} 杆前瞻 · 1/240s 子步精算）`,
       `③ 淘汰收敛：剔除 ${rejected} 条撞钢墙弹道，角度收敛至偏移 ${(c.offset ?? 0).toFixed(2)} 的唯一突破角`,
       `④ 人类极限：${tRemain.toFixed(2)}s 内需横移 ${Math.round(need)}px + 约 0.03° 控角，人类仅能 ±${Math.round(humanReach)}px`,
       `⑤ AI 决策：提前锁定 x=${Math.round(aiX)}，预测 3 杆后${kills ? `击碎 ${kills} 块砖` : '穿缝进入目标区'}`,
@@ -820,12 +859,15 @@ export class AssistManager {
   /* ---------------- 战场叠加绘制（由 Game.render 调用） ---------------- */
 
   draw(ctx) {
-    if (!this.unlocked || !this.showTrail) return;
+    if (!this.unlocked) return;
     const g = this.game;
-    if (g.mode === 'custom' && g.custom && g.custom.cfg.trail === 'off') return;
     if (g.state !== 'playing') return;
     const plan = this.plan;
     if (!plan) return;
+    const disp = this.save?.data?.display || {};
+    const showTrail = this.showTrail && !(g.mode === 'custom' && g.custom && g.custom.cfg.trail === 'off');
+    const showGhost = disp.ghost !== false;
+    const showSummary = disp.summary !== false;
     const time = this._clock;
 
     const strokePath = (pts, color, width, dash, off, glow) => {
@@ -886,7 +928,7 @@ export class AssistManager {
     };
 
     ctx.save();
-    if (plan.kind === 'launch') {
+    if (showTrail && plan.kind === 'launch') {
       for (const f of plan.flights || []) strokePath(f.path, 'rgba(143,211,255,.82)', 1.7, [5, 5], -time * 30, 5);
       if (plan.bounce && plan.bounce.path) {
         strokePath(plan.bounce.path, 'rgba(255,209,102,.95)', 2.3, [8, 5], -time * 46, 9);
@@ -898,11 +940,10 @@ export class AssistManager {
           ctx.restore();
         }
       }
-      drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, null, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
-    } else if (plan.flightOnly) {
+    } else if (showTrail && plan.flightOnly) {
       strokePath(plan.flight?.path, 'rgba(143,211,255,.85)', 1.8, [5, 5], -time * 30, 6);
       for (const o of plan.others || []) strokePath(o.path, 'rgba(143,211,255,.5)', 1.3, [4, 5], -time * 26, 0);
-    } else if (plan.kind === 'flight') {
+    } else if (showTrail && plan.kind === 'flight') {
       for (const o of plan.others || []) strokePath(o.path, 'rgba(143,211,255,.45)', 1.3, [4, 5], -time * 26, 0);
       strokePath(plan.flight?.path, 'rgba(143,211,255,.82)', 1.7, [5, 5], -time * 30, 5);
       if (plan.bounce && plan.bounce.path) {
@@ -915,11 +956,15 @@ export class AssistManager {
           ctx.restore();
         }
       }
-      if (plan.paddleX != null) drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, plan.flight && plan.flight.landing, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+    }
+    if (showGhost && plan.kind === 'launch') {
+      drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, null, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
+    } else if (showGhost && plan.kind === 'flight' && plan.paddleX != null) {
+      drawGhost(this._ghostX != null ? this._ghostX : plan.paddleX, plan.flight && plan.flight.landing, this.mode === 'observe' ? '#8fd3ff' : '#ffd166');
     }
 
     // 顺路捡道具：目标道具脉冲环 + 下落到挡板的拦截虚线 + 拦截点标记
-    if (this.puTarget && this.mode !== 'observe') {
+    if (showTrail && this.puTarget && this.mode !== 'observe') {
       const pt = this.puTarget;
       const pu = g.powerups.find(q => q.id === pt.id || (Math.abs(q.x - pt.x) < 1 && Math.abs(q.y - (pt.y || -999)) < 1));
       const py = g.paddle.y;
@@ -945,7 +990,7 @@ export class AssistManager {
 
     // 方案摘要条
     const txt = this._statusText();
-    if (txt && txt !== '推演中…' && txt !== '待机') {
+    if (showSummary && txt && txt !== '推演中…' && txt !== '待机') {
       ctx.save();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       // 面板展开时避让左侧面板：摘要条右移并收窄，文字过长时自动缩小字号
