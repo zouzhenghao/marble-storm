@@ -36,6 +36,9 @@ const game = new Game({
     rogueClear: d => rogue.onBattleClear(d),
     rogueDefeat: () => rogue.defeat(),
     trialLock: on => assist?.lockTrial(on),
+    deepLock: on => assist?.lockDeep(on),
+    customApply: cfg => assist?.customApply(cfg),
+    customLock: (on, cfg) => assist?.lockCustom(on, cfg),
   },
 });
 rogue.game = game;

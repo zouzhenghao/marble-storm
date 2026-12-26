@@ -108,6 +108,8 @@ export const ACHIEVEMENTS = [
   { id: 'trialPass',   name: '奇点突破', desc: '由战术核心通过奇点试炼全部 5 波', icon: '🤖' },
   { id: 'trialAce',    name: '零误差推演', desc: '不掉一命通过奇点试炼', icon: '🧠' },
   { id: 'timeFold',    name: '时间褶皱', desc: '奇点试炼单局触发 3 次「奇点慢放」救场', icon: '⏱' },
+  { id: 'deepPass',    name: '极限深算', desc: '由战术核心通过极限深算全部 3 波', icon: '🧮' },
+  { id: 'deepIter',    name: '千锤百炼', desc: '极限深算单局累计推演超过 2000 次', icon: '🔬' },
 ];
 
 /**
@@ -391,6 +393,91 @@ export const TRIAL = {
   SLOWMO_SCALE: 0.5,        // 慢放时间系数（与球速缩放叠加，实际位移 0.25×）
   SLOWMO_GAME_TIME: 0.72,   // 慢放持续的游戏时间（约 1.4 秒实时）
   SLOWMO_COOLDOWN: 10,      // 两次慢放的最小间隔（游戏秒，防止刷屏；含慢放约 20 秒实时）
+};
+
+/* =========================================================================
+ * 极限深算（Deep Compute）数据表 — 把 AI 逼到计算极限
+ * 道具几乎为零、单球无火力兜底、钢墙只留一个突破窄缝、球速 1280+px/s；
+ * AI 启用 3 杆前瞻 + 121 发射位粗筛 + 65 反弹角精修，慢放至 0.078× 位移并展示迭代过程。
+ * ========================================================================= */
+export const DEEP = {
+  GOAL_WAVES: 3,
+  WAVE_SECONDS: 28,          // 总约 84 秒
+  START_LIVES: 3,
+  LIMIT_Y: 330,              // 目标砖触及此线即失败（钢墙固定在其下方作闸门）
+  WARN_Y: 220,
+  WALL_Y: 430,               // 固定钢墙闸门位置：只留唯一突破口
+  PADDLE_MUL: 0.55,          // 挡板 55%
+  BALL_SPEED_BASE: 1280,     // 球速远超人类视觉追踪
+  BALL_SPEED_PER_SEC: 2.0,
+  BALL_SPEED_MAX: 1520,
+  SPEED_BASE: 10,            // 目标砖下压较慢：给 AI 反复计算与慢放展示留出时间
+  SPEED_PER_SEC: 0.09,
+  SPEED_MAX: 20,
+  SPAWN_BASE: 5.0,           // 新目标行间隔
+  SPAWN_PER_SEC: 0.015,
+  SPAWN_MIN: 3.5,
+  START_ROWS: 2,
+  MAX_ROWS_ON_FIELD: 5,
+  START_BALLS: 1,            // 单球：无多球兜底，只靠精确计算
+  SPLIT_INTERVAL: 9999,      // 禁自动分裂
+  SPLIT_MAX_BALLS: 1,
+  POWER_CHANCE: 0.02,        // 道具极少（2%）
+  POWERUP_POOL: ['double', 'extraLife', 'laser'], // 无多重弹/加宽/缓降/慢动作
+  WAVE_BONUS: w => 800 + w * 300,
+  STAR_EVERY: 1,
+  SCORE_MUL: 3,
+  // 唯一突破口：钢墙 8 列中仅 1 处 2 格缺口（114px），缺口位置随波次交替
+  GAP_COLS: [3, 2, 4, 1],
+  GAP_WIDTH_COLS: 2,
+  // AI 反复计算参数
+  AI_DEPTH: 3,
+  AI_LAUNCH_SAMPLES: 121,
+  AI_BOUNCE_SAMPLES: 65,
+  // 超慢放：时间系数 0.28 × 球速系数 0.28 = 0.0784× 位移（约 1/13 速度）
+  SLOWMO_SCALE: 0.28,
+  SLOWMO_GAME_TIME: 0.88,    // 约 3.1 秒实时
+  SLOWMO_COOLDOWN: 8,        // 游戏秒
+  HUMAN_REACT: 0.22,
+  HUMAN_SPEED: 520,
+};
+
+/* =========================================================================
+ * 自定义实验室（Custom Lab）配置与预设
+ * ========================================================================= */
+export const CUSTOM_DEFAULT = {
+  trail: 'on',          // on | off  显示/隐藏 AI 弹道轨迹
+  power: 'normal',      // none | low | normal | high
+  speed: 'normal',      // slow | normal | fast | extreme
+  fall: 'off',          // off | slow | normal | fast
+  balls: 6,             // 3 | 6 | 10 | 15
+  aiStrategy: 'smart',  // smart | clear | score | combo
+  aiDepth: 1,           // 1 | 2 | 3
+  slowmo: 'normal',     // off | normal | ultra
+  commentary: 'on',     // on | off
+};
+
+export const CUSTOM_PRESETS = [
+  { id: 'classic', name: '🎯 经典手感', desc: '无下坠 · 标准球速 · 常规道具 · 轨迹开',
+    cfg: { trail: 'on', power: 'normal', speed: 'normal', fall: 'off', balls: 3, aiStrategy: 'smart', aiDepth: 1, slowmo: 'off', commentary: 'off' } },
+  { id: 'frenzy', name: '🔥 多球爽局', desc: '14 球 · 海量道具 · 极速 · 轨迹开',
+    cfg: { trail: 'on', power: 'high', speed: 'fast', fall: 'slow', balls: 15, aiStrategy: 'smart', aiDepth: 1, slowmo: 'normal', commentary: 'on' } },
+  { id: 'singularity', name: '🤖 奇点复刻', desc: '980px/s · 62% 挡板 · 极慢放 + 解说',
+    cfg: { trail: 'on', power: 'low', speed: 'extreme', fall: 'fast', balls: 8, aiStrategy: 'clear', aiDepth: 2, slowmo: 'ultra', commentary: 'on' } },
+  { id: 'deep', name: '🧮 极限深算', desc: '几乎无道具 · 3 杆前瞻 · 超慢放拆解',
+    cfg: { trail: 'on', power: 'none', speed: 'extreme', fall: 'fast', balls: 3, aiStrategy: 'clear', aiDepth: 3, slowmo: 'ultra', commentary: 'on' } },
+];
+
+export const CUSTOM_OPTIONS = {
+  trail:      [['on', '显示轨迹'], ['off', '隐藏轨迹']],
+  power:      [['none', '无道具'], ['low', '极少'], ['normal', '常规'], ['high', '海量']],
+  speed:      [['slow', '慢速 340'], ['normal', '标准 430'], ['fast', '疾速 620'], ['extreme', '极限 1280']],
+  fall:       [['off', '不下坠'], ['slow', '缓降 8'], ['normal', '标准 16'], ['fast', '急降 30']],
+  balls:      [[3, '3 球'], [6, '6 球'], [10, '10 球'], [15, '15 球']],
+  aiStrategy: [['smart', '均衡'], ['clear', '清砖'], ['score', '刷分'], ['combo', '连击']],
+  aiDepth:    [[1, '1 杆'], [2, '2 杆'], [3, '3 杆']],
+  slowmo:     [['off', '关闭'], ['normal', '普通慢放'], ['ultra', '超慢放']],
+  commentary: [['on', '开启解说'], ['off', '关闭解说']],
 };
 
 /* =========================================================================

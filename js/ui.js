@@ -1,7 +1,7 @@
 /** ui.js — 界面层：HUD + 经典菜单/暂停/结算/引导/商店/成就/排行/设置 + 远征（Rogue）全套界面 */
 import {
   LEVELS, UPGRADES, BALL_TYPES, ACHIEVEMENTS, RELICS, RARITY, META_UPGRADES,
-  ROGUE, NODE_TYPES, AFFIXES,
+  ROGUE, NODE_TYPES, AFFIXES, CUSTOM_OPTIONS, CUSTOM_PRESETS,
 } from './config.js';
 import { clamp } from './utils.js';
 
@@ -51,6 +51,13 @@ export class UI {
       trialOver: () => this._trialOver(data),
       trialWin: () => this._trialWin(data),
       trialBoard: () => this._trialBoard(),
+      deepWave: () => this._deepWave(data),
+      deepOver: () => this._deepOver(data),
+      deepWin: () => this._deepWin(data),
+      deepBoard: () => this._deepBoard(),
+      customLab: () => this._customLab(),
+      customWave: () => this._customWave(data),
+      customOver: () => this._customOver(data),
       shop: () => this._shop(),
       achievements: () => this._achievements(),
       leaderboard: () => this._leaderboard(),
@@ -94,6 +101,33 @@ export class UI {
       case 'trial': case 'trialAgain': g.startTrial(); break;
       case 'trialNext': g.nextWave(); break;
       case 'trialBoard': this.show('trialBoard'); break;
+      case 'deep': case 'deepAgain': g.startDeep(); break;
+      case 'deepNext': g.nextWave(); break;
+      case 'deepBoard': this.show('deepBoard'); break;
+      case 'customLab': this.show('customLab'); break;
+      case 'customPreset': {
+        const preset = CUSTOM_PRESETS.find(p => p.id === val);
+        if (preset) { this.save.saveCustomConfig(preset.cfg); this.show('customLab'); }
+        break;
+      }
+      case 'customSet': {
+        const [key, raw] = (val || '').split('=');
+        if (key && raw !== undefined) {
+          const cfg = { ...this.save.data.customConfig };
+          cfg[key] = (key === 'balls' || key === 'aiDepth') ? Number(raw) : raw;
+          this.save.saveCustomConfig(cfg);
+          this.show('customLab');
+        }
+        break;
+      }
+      case 'customStart': g.startCustom(this.save.data.customConfig); break;
+      case 'customDemo': {
+        const cfg = this.save.data.customConfig;
+        g.startCustom(cfg);
+        this.game.on.customLock?.(true, cfg);
+        break;
+      }
+      case 'customNext': g.nextWave(); break;
       case 'levels': this.show('levelSelect'); break;
       case 'level': g.startLevel(Number(val), true); break;
       case 'tutorial': this.show('tutorial'); break;
@@ -156,6 +190,8 @@ export class UI {
     const fall = d.mode === 'fall';
     const frenzy = d.mode === 'frenzy';
     const trial = d.mode === 'trial';
+    const deep = d.mode === 'deep';
+    const custom = d.mode === 'custom';
     set('hudScore', d.score.toLocaleString());
     set('hudBalls', '♥'.repeat(Math.max(0, d.lives)));
 
@@ -186,11 +222,15 @@ export class UI {
         }
       }
     } else {
-      set('hudLevel', trial ? `🤖 第 ${d.wave}/${d.trialGoal} 波 · 奇点试炼 · 档${d.tier}/5`
+      set('hudLevel', deep ? `🧮 第 ${d.wave}/${d.deepGoal} 波 · 极限深算 · 缝${d.gapCol + 1}`
+        : custom ? `⚙ 第 ${d.wave} 波 · 自定义实验室 · 轨迹${d.customCfg?.trail === 'off' ? '关' : '开'}`
+        : trial ? `🤖 第 ${d.wave}/${d.trialGoal} 波 · 奇点试炼 · 档${d.tier}/5`
         : frenzy ? `第 ${d.wave} 波 · 弹幕狂潮 · 档${d.tier}/5`
         : endless ? `第 ${d.wave} 波 · 无尽挑战`
         : fall ? `第 ${d.wave} 波 · 陨落防线 ${d.fallRows} 行` : `${d.level} · ${d.levelName}`);
-      set('hudGoals', trial ? (d.slowmo > 0 ? `⏱ 奇点慢放 · ${d.ballCount} 球` : `🤖 AI 锁定 · ●●● ${d.ballCount} 球 ×2`)
+      set('hudGoals', deep ? (d.slowmo > 0 ? `⏱ 0.078× 慢放 · 推演 ${d.iterations}` : `🧮 AI 深算 · ${d.iterations} 次 ×3`)
+        : custom ? (d.slowmo > 0 ? `⏱ 慢放 · ${d.ballCount} 球` : `●●● ${d.ballCount} 球`)
+        : trial ? (d.slowmo > 0 ? `⏱ 奇点慢放 · ${d.ballCount} 球` : `🤖 AI 锁定 · ●●● ${d.ballCount} 球 ×2`)
         : frenzy ? `●●● ${d.ballCount} 球${d.fever > 0 ? ' 🔥×2' : ''}` : `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
       if (goldChip) goldChip.style.display = 'none';
       if (brickChip) brickChip.style.display = '';
@@ -272,6 +312,7 @@ export class UI {
     const fallBest = d.fallBest || {};
     const frenzyBest = d.frenzyBest || {};
     const trialBest = d.trialBest || {};
+    const deepBest = d.deepBest || {};
     return `<div class="screen menu-screen">
       <div class="logo">
         <div class="logo-orbit"><span>●</span></div>
@@ -291,10 +332,12 @@ export class UI {
         <button class="btn btn-fall" data-act="fall">☄ 陨落防线 <em>FALLING · 最高 ${fallBest.bestWave || 0} 波</em></button>
         <button class="btn btn-frenzy" data-act="frenzy">🔥 弹幕狂潮 <em>FRENZY · 多球爽局 · 最高 ${frenzyBest.bestWave || 0} 波</em></button>
         <button class="btn btn-trial" data-act="trial">🤖 奇点试炼 <em>AI ONLY · 仅战术核心可通过 · 通关 ${trialBest.wins || 0} 次</em></button>
-        <button class="btn" data-act="levels">🗺 关卡选择</button>
-        <button class="btn" data-act="shop">✨ 技能升级 <em>${this.save.availableStars}★ 可用</em></button>
+        <button class="btn btn-deep" data-act="deep">🧮 极限深算 <em>DEEP · 唯一突破口 · 通关 ${deepBest.wins || 0} 次</em></button>
+        <button class="btn btn-custom" data-act="customLab">⚙ 自定义实验室 <em>CUSTOM · 轨迹 / 道具 / 球速 / AI 全可调</em></button>
       </div>
       <div class="btn-row">
+        <button class="btn btn-sm" data-act="levels">🗺 关卡</button>
+        <button class="btn btn-sm" data-act="shop">✨ 升级 ${this.save.availableStars}★</button>
         <button class="btn btn-sm" data-act="tutorial">❓ 玩法</button>
         <button class="btn btn-sm" data-act="achievements">🏆 成就</button>
         <button class="btn btn-sm" data-act="leaderboard">📊 排行</button>
@@ -336,6 +379,8 @@ export class UI {
         <div class="tut-card"><b>⑧ ☄ 陨落防线</b><p>砖块从上方<b>持续下压</b>，每过几秒随机生成一行新砖。把它们全部打掉才能结束当前波次；只要任意砖块触到底部红线就<b>立即失败</b>，与剩余生命无关。每 3 波奖励星星，并有独立「防线榜」。</p></div>
         <div class="tut-card"><b>⑨ 🔥 弹幕狂潮</b><p>下坠 + 无尽的<b>多球爽局</b>：砖块持续下压且随时间<b>缓慢加速</b>（有上限），每存活 32 秒过一波，难度档最高封顶。每隔一段时间<b>自动分裂</b>、道具掉落率大幅提高；场上球数够多即触发<b>狂热时刻（得分 ×2）</b>。砖块触及失控线即失败，成绩写入独立「狂潮榜」。</p></div>
         <div class="tut-card"><b>⑩ 🤖 奇点试炼 · AI 专属</b><p>球速 980+px/s、挡板缩至 58%、开局 8 球齐射、砖块持续下坠——<b>人类反应极限（220ms）根本来不及</b>。进入即由<b>战术核心强制锁定接管</b>，手操与关闭 AI 均被禁用。每当出现人类躲不掉的瞬间，会自动开启<b>⏱ 奇点慢放</b>并标出「人类可达范围 vs AI 实际落位」，让你看清 AI 如何完成人类做不到的事。守住全部 5 波即获「🧠 奇点突破」认证，成绩写入独立「奇点榜」。</p></div>
+        <div class="tut-card"><b>⑪ 🧮 极限深算 · AI 的计算极限</b><p>道具概率仅 <b>2%</b>（且无分裂 / 加宽 / 缓降 / 慢动作）、单球无火力兜底、球速 <b>1280→1520px/s</b>、挡板 55%；固定钢墙<b>只留一处 2 格缺口</b>，且每波换列。AI 被逼启用 <b>3 杆前瞻 + 121 发射位 + 65 反弹角</b>反复计算，慢放至 <b>0.078× 位移</b>（约 3 秒实时）并用六步解说展示「枚举候选 → 淘汰撞钢墙弹道 → 收敛唯一突破角」的全过程。守住 3 波即获「🧮 极限深算」认证。</p></div>
+        <div class="tut-card"><b>⑫ ⚙ 自定义实验室</b><p>自由组合<b>弹道轨迹显示 / 隐藏</b>、道具密度（无→海量）、球速、下坠速度、球数上限、AI 策略与前瞻杆数、慢放倍率（关 / 普通 / 超慢）与推演解说开关；提供 4 套一键预设，配置自动保存。点「🤖 交给 AI 演示」即可锁定战术核心，按你的配置现场表演。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
@@ -348,13 +393,17 @@ export class UI {
     const fall = g.mode === 'fall';
     const frenzy = g.mode === 'frenzy';
     const trial = g.mode === 'trial';
+    const deep = g.mode === 'deep';
+    const custom = g.mode === 'custom';
     const stats = rogue
       ? `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>生命 <b>${g.lives}</b></span></div>
          ${this._statusStrip(this.rogue.status())}`
       : `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>剩余生命 <b>${g.lives}</b></span></div>`;
     const subtitle = rogue
       ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}`
-      : trial ? `🤖 第 ${g.wave}/5 波 · 奇点试炼（AI 锁定接管 · ${g.balls.filter(b => b.alive).length} 球）`
+      : deep ? `🧮 第 ${g.wave}/3 波 · 极限深算（唯一突破口 · 推演 ${g.deep?.iterations || 0} 次）`
+        : custom ? `⚙ 第 ${g.wave} 波 · 自定义实验室（轨迹${g.custom?.cfg.trail === 'off' ? '关' : '开'}）`
+        : trial ? `🤖 第 ${g.wave}/5 波 · 奇点试炼（AI 锁定接管 · ${g.balls.filter(b => b.alive).length} 球）`
         : endless ? `♾ 第 ${g.wave} 波 · 无尽挑战`
         : fall ? `☄ 第 ${g.wave} 波 · 陨落防线（${g.fall?.spawned || 0}/${g.fall?.totalRows || 0} 行）`
         : frenzy ? `🔥 第 ${g.wave} 波 · 弹幕狂潮（${g.balls.filter(b => b.alive).length} 球 · 档 ${g.frenzy?.tier || 0}/5）`
@@ -363,7 +412,7 @@ export class UI {
       ${stats}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="resume">▶ 继续游戏</button>
-        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : frenzy ? '<button class="btn" data-act="frenzy">↻ 重新开始狂潮</button>' : trial ? '<button class="btn" data-act="trial">↻ 重新开始奇点试炼</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
+        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : frenzy ? '<button class="btn" data-act="frenzy">↻ 重新开始狂潮</button>' : trial ? '<button class="btn" data-act="trial">↻ 重新开始奇点试炼</button>' : deep ? '<button class="btn" data-act="deep">↻ 重新开始极限深算</button>' : custom ? '<button class="btn" data-act="customStart">↻ 重新开始自定义</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
         <button class="btn" data-act="settings">⚙ 设置</button>
         <button class="btn btn-danger" data-act="${rogue ? 'abandon' : 'menu'}">${rogue ? '🏳 放弃远征' : '⌂ 返回主菜单'}</button>
       </div>
@@ -605,7 +654,119 @@ export class UI {
     return `<div class="screen">${this._header('🤖 奇点榜', `通关 ${best.wins || 0} 次 · 最高 ${(best.bestScore || 0).toLocaleString()} 分 · 仅战术核心认证`)}
       <div class="scroll-list">${items}</div>
       <button class="btn" data-act="frenzyBoard">🔥 查看狂潮榜</button>
+      <button class="btn" data-act="deepBoard">🧮 查看深算榜</button>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+    </div>`;
+  }
+
+  /* ---------------- 极限深算（AI 计算极限）界面 ---------------- */
+
+  _deepWave(d) {
+    return `<div class="screen modal-screen">${this._header('🧮 深算继续', `第 ${d.wave}/${d.goal} 波通过 · 累计推演 ${d.iterations.toLocaleString()} 次`)}
+      <div class="result-grid">
+        <div><small>当前得分</small><b>${d.score.toLocaleString()}</b></div>
+        <div><small>过波奖励</small><b>+${d.bonus.toLocaleString()}</b></div>
+        <div><small>剩余生命</small><b>♥ ${d.lives}</b></div>
+        <div><small>最高连击</small><b>${d.maxCombo}</b></div>
+        <div><small>极限慢放</small><b>⏱ ${d.slowmos} 次</b></div>
+        <div><small>额外星星</small><b>🌟 ${d.stars}</b></div>
+      </div>
+      <p class="hint">下一波：钢墙唯一突破口将换列 · AI 重新枚举 121 发射位与 65 反弹角，3 杆前瞻反复计算</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="deepNext">下一波 ▶</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _deepOver(d) {
+    const best = this.save.data.deepBest || {};
+    return `<div class="screen modal-screen">${this._header('🧮 深算中断', `第 ${d.wave}/${d.goal} 波 · 目标砖触及失控线 · 历史最高 ${best.bestWave || 0} 波`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <p class="rank-note">🔬 累计推演 ${(d.iterations || 0).toLocaleString()} 次 · 极限慢放 ${d.slowmos || 0} 次</p>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 进入深算榜第 ${d.rank + 1} 名！</p>` : ''}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="deepAgain">↻ 再算一次</button>
+        <button class="btn" data-act="deepBoard">📊 深算榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _deepWin(d) {
+    return `<div class="screen modal-screen">${this._header('🧠 极限深算 · AI 认证', `守住全部 ${d.wave} 波 · 道具 2% · 单球 · 唯一突破口`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <p class="rank-note">🔬 累计推演 ${(d.iterations || 0).toLocaleString()} 次 · ⏱ 极限慢放 ${d.slowmos || 0} 次 · 掉命 ${d.lost} 次</p>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 深算榜第 ${d.rank + 1} 名！</p>` : ''}
+      <p class="hint">121 个发射位 × 65 个反弹角 × 3 杆前瞻，AI 靠反复计算穿过钢墙唯一突破口完成人类不可能的击打</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="deepAgain">↻ 再跑一次深算</button>
+        <button class="btn" data-act="deepBoard">📊 深算榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _deepBoard() {
+    const best = this.save.data.deepBest || {};
+    const list = this.save.data.deepLeaderboard || [];
+    const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
+      <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
+      <span class="lb-name">${e.name}</span>
+      <span class="lb-level">第 ${e.wave} 波</span>
+      <span class="lb-score">${e.score.toLocaleString()}</span>
+    </div>`).join('') : '<p class="empty">暂无记录，进入「极限深算」看 AI 反复计算吧！</p>';
+    return `<div class="screen">${this._header('🧮 深算榜', `通关 ${best.wins || 0} 次 · 最高 ${(best.bestScore || 0).toLocaleString()} 分 · 仅战术核心认证`)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn" data-act="trialBoard">🤖 查看奇点榜</button>
+      <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+    </div>`;
+  }
+
+  /* ---------------- 自定义实验室 ---------------- */
+
+  _customLab() {
+    const cfg = { ...this.save.data.customConfig };
+    const labels = {
+      trail: '弹道轨迹', power: '道具密度', speed: '弹珠球速', fall: '砖块下坠',
+      balls: '球数上限', aiStrategy: 'AI 策略', aiDepth: 'AI 前瞻', slowmo: '慢放倍率', commentary: '推演解说',
+    };
+    const rows = Object.entries(CUSTOM_OPTIONS).map(([key, opts]) => `
+      <div class="lab-row"><span class="lab-lb">${labels[key]}</span><div class="lab-chips">
+        ${opts.map(([v, label]) => `<button class="lab-chip ${String(cfg[key]) === String(v) ? 'on' : ''}" data-act="customSet" data-val="${key}=${v}">${label}</button>`).join('')}
+      </div></div>`).join('');
+    const presets = CUSTOM_PRESETS.map(p => `<button class="lab-chip" data-act="customPreset" data-val="${p.id}" title="${p.desc}">${p.name}</button>`).join('');
+    return `<div class="screen">
+      ${this._header('⚙ 自定义实验室', '自由组合轨迹、道具、球速、下坠与 AI 参数，一键交给 AI 演示')}
+      <div class="lab-scroll">
+        <div class="lab-section"><b>快速预设</b><div class="lab-chips">${presets}</div></div>
+        ${rows}
+      </div>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="customStart">▶ 开始自定义</button>
+        <button class="btn btn-deep" data-act="customDemo">🤖 交给 AI 演示（含慢放解说）</button>
+        <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _customWave(d) {
+    return `<div class="screen modal-screen">${this._header('⚙ 自定义 · 清场', `第 ${d.wave} 波清空 · +${d.bonus} 分 · +${d.stars}★`)}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="customNext">下一波 ▶</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _customOver(d) {
+    return `<div class="screen modal-screen">${this._header('⚙ 自定义结束', `第 ${d.wave} 波 · 本局未写入排行榜`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="customStart">↻ 再玩一次</button>
+        <button class="btn" data-act="customLab">⚙ 调整配置</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
     </div>`;
   }
 

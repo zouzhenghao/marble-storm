@@ -456,6 +456,7 @@ function searchAfterLanding(state, bricks, landing, opts, depth, record, isTop) 
   if (best && isTop && record) {
     best.res = simShot(state, best.start, { bricks: best.bricksIn, record: true, step: opts.step || PHYSICS.SUBSTEP });
   }
+  if (best) best.compute = { candidates: cands.length, beam: Math.min(beam, cands.length), depth };
   return best;
 }
 
@@ -478,8 +479,9 @@ export function planFlight(state, ball, opts = {}) {
     kind: 'flight', flight, bounce: null, next: null, paddleX: null, offset: 0,
     value: baseVal, depth,
   };
+  let best = null;
   if (flight.end === 'landing' && !flight.cleared) {
-    const best = searchAfterLanding(state, flight.bricks, flight.landing,
+    best = searchAfterLanding(state, flight.bricks, flight.landing,
       { ...opts, ballType: ball.type || 'normal' }, depth, true, true);
     if (best) {
       plan.paddleX = best.paddleX;
@@ -494,6 +496,15 @@ export function planFlight(state, ball, opts = {}) {
     now: combine([flight, chain[0]]),
     total: combine([flight, ...chain]),
     planned: chain.length,
+  };
+  const cc = best ? best.compute : null;
+  plan.compute = {
+    rounds: 1 + (cc ? 1 + depth : 0),
+    candidates: cc ? cc.candidates : 1,
+    beam: cc ? cc.beam : 0,
+    depth,
+    iterations: 1 + (cc ? cc.candidates + cc.beam * depth : 0),
+    offset: plan.offset,
   };
   return plan;
 }
@@ -656,6 +667,18 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
     now: combine(finalC.flights),
     total: combine([...finalC.flights, ...chain]),
     planned: chain.length,
+  };
+  const beamUsed = depth > 1 ? Math.min(depth >= 3 ? 3 : 2, cands.length) : 1;
+  plan.compute = {
+    rounds: 3,
+    samples,
+    evaluated: cands.length,
+    beam: beamUsed,
+    depth,
+    iterations: samples + beamUsed + 1,
+    topValue: cands[0].baseValue,
+    chosenValue: chosen.baseValue,
+    paddleX: finalC.paddleX,
   };
   return plan;
 }

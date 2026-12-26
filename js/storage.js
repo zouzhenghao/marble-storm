@@ -1,5 +1,5 @@
 /** storage.js — 本地存档：进度、升级、成就、排行榜 + 裂隙远征（星尘/天赋/图鉴/远征榜） */
-import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS, META_UPGRADES } from './config.js';
+import { STORAGE_KEY, UPGRADES, ACHIEVEMENTS, META_UPGRADES, CUSTOM_DEFAULT } from './config.js';
 
 const DEFAULT = {
   version: 3,
@@ -40,6 +40,13 @@ const DEFAULT = {
   // ── 奇点试炼（AI 专属）──
   trialBest: { bestWave: 0, bestScore: 0, wins: 0, runs: 0 },
   trialLeaderboard: [],      // [{name, score, wave, date}]
+
+  // ── 极限深算（AI 计算极限）──
+  deepBest: { bestWave: 0, bestScore: 0, wins: 0, runs: 0 },
+  deepLeaderboard: [],       // [{name, score, wave, date}]
+
+  // ── 自定义实验室 ──
+  customConfig: { ...CUSTOM_DEFAULT },
 };
 
 function deepMerge(base, patch) {
@@ -63,12 +70,15 @@ const fresh = () => ({
   fallBest: { ...DEFAULT.fallBest },
   frenzyBest: { ...DEFAULT.frenzyBest },
   trialBest: { ...DEFAULT.trialBest },
+  deepBest: { ...DEFAULT.deepBest },
+  customConfig: { ...DEFAULT.customConfig },
   leaderboard: [],
   rogueLeaderboard: [],
   endlessLeaderboard: [],
   fallLeaderboard: [],
   frenzyLeaderboard: [],
   trialLeaderboard: [],
+  deepLeaderboard: [],
 });
 
 export class SaveManager {
@@ -88,6 +98,8 @@ export class SaveManager {
       merged.fallBest = deepMerge(DEFAULT.fallBest, parsed.fallBest || {});
       merged.frenzyBest = deepMerge(DEFAULT.frenzyBest, parsed.frenzyBest || {});
       merged.trialBest = deepMerge(DEFAULT.trialBest, parsed.trialBest || {});
+      merged.deepBest = deepMerge(DEFAULT.deepBest, parsed.deepBest || {});
+      merged.customConfig = deepMerge(DEFAULT.customConfig, parsed.customConfig || {});
       merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
       if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
       if (!Array.isArray(merged.rogueLeaderboard)) merged.rogueLeaderboard = [];
@@ -95,6 +107,7 @@ export class SaveManager {
       if (!Array.isArray(merged.fallLeaderboard)) merged.fallLeaderboard = [];
       if (!Array.isArray(merged.frenzyLeaderboard)) merged.frenzyLeaderboard = [];
       if (!Array.isArray(merged.trialLeaderboard)) merged.trialLeaderboard = [];
+      if (!Array.isArray(merged.deepLeaderboard)) merged.deepLeaderboard = [];
       return merged;
     } catch (e) {
       console.warn('存档读取失败，使用默认存档', e);
@@ -240,5 +253,22 @@ export class SaveManager {
     this.data.trialLeaderboard = this.data.trialLeaderboard.slice(0, 10);
     this.save();
     return this.data.trialLeaderboard.findIndex(e => e === entry);
+  }
+
+  addDeepResult(entry) {
+    const best = this.data.deepBest || (this.data.deepBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, entry.wave || 0);
+    best.bestScore = Math.max(best.bestScore || 0, entry.score || 0);
+    if (!Array.isArray(this.data.deepLeaderboard)) this.data.deepLeaderboard = [];
+    this.data.deepLeaderboard.push(entry);
+    this.data.deepLeaderboard.sort((a, b) => (b.score - a.score) || ((b.wave || 0) - (a.wave || 0)));
+    this.data.deepLeaderboard = this.data.deepLeaderboard.slice(0, 10);
+    this.save();
+    return this.data.deepLeaderboard.findIndex(e => e === entry);
+  }
+
+  saveCustomConfig(cfg) {
+    this.data.customConfig = { ...DEFAULT.customConfig, ...cfg };
+    this.save();
   }
 }

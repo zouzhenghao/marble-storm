@@ -11,7 +11,7 @@
  * 隐秘性：界面无任何入口；输入口令（默认 xingyuan）或连点舞台右上角 5 下唤起，
  * 再次输入口令休眠；仅当前页面会话有效，不写入存档。
  */
-import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS, TRIAL } from './config.js';
+import { ASSIST, PHYSICS, RELICS, VIEW, POWERUPS, TRIAL, DEEP } from './config.js';
 import { readState, planLaunch, planFlight, planMultiCatch, simShot, predictPowerup } from './assist_engine.js';
 import { clamp } from './utils.js';
 
@@ -40,7 +40,10 @@ export class AssistManager {
     this.autoFlow = true;
     this.autoLaunch = true;
     this.god = false;
-    this.trialLocked = false;      // 奇点试炼：战术核心强制接管，禁止手操/关闭/作弊开关
+    this.trialLocked = false;      // 强制接管锁定标记（奇点试炼 / 极限深算 / 自定义演示）
+    this.lockedMode = null;
+    this.launchSamples = 37;       // 发射位粗筛采样数（深算模式 121）
+    this.bounceSamples = 33;       // 接球反弹角采样数（深算模式 65）
     this._savedTrialCfg = null;
 
     this.plan = null;
@@ -167,13 +170,24 @@ export class AssistManager {
     }
   }
 
-  /** 奇点试炼：强制锁定战术核心接管，退出时还原玩家原本设置 */
-  lockTrial(on) {
+  /** 自定义实验室：按玩家配置应用 AI 策略、前瞻与轨迹显隐（不锁定） */
+  customApply(cfg) {
+    this.strategy = cfg.aiStrategy || 'smart';
+    this.depth = clamp(Number(cfg.aiDepth) || 1, 1, 3);
+    this.showTrail = cfg.trail !== 'off';
+    this.launchSamples = 37; this.bounceSamples = 33;
+    this._sig = ''; this.plan = null; this.launchPlan = null;
+  }
+
+  /** 强制锁定战术核心接管（奇点试炼 / 极限深算 / 自定义演示），退出时还原玩家设置 */
+  _lockCore(on, mode, message, opts = {}) {
+    this.lockedMode = on ? mode : null;
     this.trialLocked = !!on;
     if (on) {
       this._savedTrialCfg = {
         strategy: this.strategy, depth: this.depth, showTrail: this.showTrail,
         autoLaunch: this.autoLaunch, autoFlow: this.autoFlow, autoLaser: this.autoLaser, god: this.god,
+        launchSamples: this.launchSamples, bounceSamples: this.bounceSamples,
       };
       if (!this.unlocked) {
         this.unlocked = true;
@@ -181,26 +195,36 @@ export class AssistManager {
         if (this.input) this.input.mode = 'pointer';
       }
       this.mode = 'auto';
-      this.strategy = 'clear';   // 下坠 + 多球高压：清场优先
-      this.depth = 2;            // 2 杆前瞻，兼顾精度与性能
-      this.showTrail = true;
+      this.strategy = opts.strategy || 'clear';
+      this.depth = opts.depth || (mode === 'deep' ? DEEP.AI_DEPTH : 2);
+      this.launchSamples = opts.launchSamples || (mode === 'deep' ? DEEP.AI_LAUNCH_SAMPLES : 37);
+      this.bounceSamples = opts.bounceSamples || (mode === 'deep' ? DEEP.AI_BOUNCE_SAMPLES : 33);
+      this.showTrail = opts.trail !== undefined ? (opts.trail !== 'off') : true;
       this.autoLaunch = true;
       this.autoFlow = true;
       this.autoLaser = true;
-      this.god = false;          // 禁止无敌，必须靠真实推演通关
+      this.god = false;
       this._sig = ''; this.plan = null; this.launchPlan = null; this.targetX = null;
       this._dwell = 0; this._pvx = 0; this._ghostX = null;
-      this.ui?.toast('🤖 奇点协议：战术核心锁定接管 · 手操与作弊开关已禁用', '#7fd3ff', 3200);
+      this.ui?.toast(message, '#7fd3ff', 3200);
     } else {
       if (this._savedTrialCfg) {
         Object.assign(this, this._savedTrialCfg);
         this._savedTrialCfg = null;
       }
+      this.launchSamples = 37; this.bounceSamples = 33;
       this._sig = ''; this.plan = null; this.launchPlan = null;
     }
     if (this.hint) this.hint.title = this._hintTitle();
     this._renderDirty = true;
     this._syncDom(0);
+  }
+
+  lockTrial(on) { this._lockCore(on, 'trial', '🤖 奇点协议：战术核心锁定接管 · 手操与作弊开关已禁用'); }
+  lockDeep(on) { this._lockCore(on, 'deep', '🧮 极限深算：3 杆前瞻 + 121 发射位反复推演 · 超慢放解说启动'); }
+  lockCustom(on, cfg) {
+    this._lockCore(on, 'custom', '🤖 自定义演示：战术核心接管中',
+      on ? { strategy: cfg?.aiStrategy, depth: cfg?.aiDepth, trail: cfg?.trail } : {});
   }
 
   toggleUnlock(force = false) {
@@ -299,7 +323,7 @@ export class AssistManager {
     const ui = this.ui, rg = this.rogue;
     const cur = ui && ui.current;
     if (cur !== this._flowCur) { this._flowCur = cur; this._flowT = 0; this._flowStage = -1; }
-    const delay = { levelClear: 950, endlessWave: 800, fallWave: 800, frenzyWave: 750, trialWave: 750, rogueReward: 900, rogueRoute: 600, rogueEvent: 700, rogueShop: 800, rogueCampfire: 650 }[cur];
+    const delay = { levelClear: 950, endlessWave: 800, fallWave: 800, frenzyWave: 750, trialWave: 750, deepWave: 750, customWave: 750, rogueReward: 900, rogueRoute: 600, rogueEvent: 700, rogueShop: 800, rogueCampfire: 650 }[cur];
     if (!delay) return;
     let stage = 0;
     if (cur === 'rogueEvent') stage = (rg && rg.run && rg.run.event && rg.run.event.result) ? 1 : 0;
@@ -310,7 +334,7 @@ export class AssistManager {
     try {
       switch (cur) {
         case 'levelClear': this.game.nextLevel(); break;
-        case 'endlessWave': case 'fallWave': case 'frenzyWave': case 'trialWave': this.game.nextWave(); break;
+        case 'endlessWave': case 'fallWave': case 'frenzyWave': case 'trialWave': case 'deepWave': case 'customWave': this.game.nextWave(); break;
         case 'rogueReward': this._autoReward(); break;
         case 'rogueRoute': this._autoRoute(); break;
         case 'rogueEvent': if (stage === 1) rg.eventContinue(); else this._autoEvent(); break;
@@ -418,9 +442,13 @@ export class AssistManager {
     const t = (k, label) => `<button class="as-b ${this[k] ? 'on' : ''}" data-as="${k}">${label}</button>`;
     const rogue = this.game && this.game.mode === 'rogue';
     const lock = this.trialLocked;
+    const lockTitle = this.lockedMode === 'deep' ? '极限深算' : (this.lockedMode === 'custom' ? 'AI 演示' : '奇点协议');
+    const lockDesc = this.lockedMode === 'deep'
+      ? '🧮 锁定接管 · 3 杆前瞻 · 121 发射位 · 65 反弹角 · 超慢放'
+      : '🤖 战术核心锁定接管 · 清场策略 · 2 杆前瞻 · 禁止手操与作弊';
     p.innerHTML = `
-      <div class="as-head"><span class="as-dot"></span><b>${lock ? '奇点协议' : '战术核心'}</b><span class="as-tag">AI</span><button class="as-min" data-as="collapse" title="折叠">—</button></div>
-      ${lock ? '<div class="as-plan" style="color:#7fd3ff">🤖 战术核心锁定接管 · 清场策略 · 2 杆前瞻 · 禁止手操与作弊</div>' : ''}
+      <div class="as-head"><span class="as-dot"></span><b>${lock ? lockTitle : '战术核心'}</b><span class="as-tag">AI</span><button class="as-min" data-as="collapse" title="折叠">—</button></div>
+      ${lock ? `<div class="as-plan" style="color:#7fd3ff">${lockDesc}</div>` : ''}
       ${lock ? '' : `
       <div class="as-seg">${m('observe', '预判')}${m('paddle', '自动板')}${m('auto', '全自动')}</div>
       <div class="as-row"><span class="as-lb">策略</span><div class="as-chips">${s('smart')}${s('clear')}${s('score')}${s('combo')}</div></div>
@@ -568,8 +596,10 @@ export class AssistManager {
         const t0 = performance.now();
         const state = readState(g);
         const lp = planLaunch(state, stuck.map(b => ({ type: b.type, r: b.r })), g.launchAngle,
-          { strategy: this.strategy, depth: this.depth, record: this.showTrail });
+          { strategy: this.strategy, depth: this.depth, record: this.showTrail, launchSamples: this.launchSamples });
         this._planMs = performance.now() - t0;
+        g.recordDeepCompute?.(lp.compute ? lp.compute.iterations : 0);
+        this._lastCompute = lp.compute || null;
         lp.at = this._clock; lp.rev = rev;
         this.launchPlan = lp; this._sig = sig;
         this._debug.push({ t: this._clock, kind: 'launch', value: Math.round(lp.value), kills: lp.summary.now.kills, planned: lp.summary.planned });
@@ -639,7 +669,7 @@ export class AssistManager {
 
       if (need) {
         const t0 = performance.now();
-        const opts = { strategy: this.strategy, depth: this.depth, record: true };
+        const opts = { strategy: this.strategy, depth: this.depth, record: true, bounceSamples: this.bounceSamples };
         let local = false;
         if (near && sameTarget && cur.paddleX != null) {
           opts.depth = 1; // 近身修正只微调这一次接球反弹，避免重算前瞻拖慢帧率
@@ -648,6 +678,8 @@ export class AssistManager {
         }
         const fp = planFlight(state, ballStart(primary.ball), opts);
         this._planMs = performance.now() - t0;
+        g.recordDeepCompute?.(fp.compute ? fp.compute.iterations : 0);
+        this._lastCompute = fp.compute || null;
         fp.primaryId = primary.ball.id; fp.sigBase = baseSig; fp.local = local; fp.tLanding = primary.res.landing.t;
         fp.others = [];
         for (const f of infos) {
@@ -705,13 +737,18 @@ export class AssistManager {
         ? (cp.multiPaddleX != null ? cp.multiPaddleX : (cp.paddleX ?? null)) : null;
       this.targetX = want ? (pick ? pick.x : ballX) : null;
       this._autoLaserStep(g, dt, true);
-      if (g.mode === 'trial') this._checkTrialSlowmo(g, infos, state, cp);
+      if (g.mode === 'trial' || g.mode === 'deep' || g.mode === 'custom') this._checkTrialSlowmo(g, infos, state, cp);
     }
   }
 
   /** 奇点慢放判定：检测人类反应极限不可达的瞬间，并生成逐条推演解说 */
   _checkTrialSlowmo(g, infos, state, cp) {
     if (!g.triggerTrialSlowmo || this.targetX == null || g.trialSlow) return;
+    if (g.mode === 'deep') { this._checkDeepSlowmo(g, infos, cp); return; }
+    if (g.mode === 'custom') {
+      const cfg = g.custom && g.custom.cfg;
+      if (!cfg || cfg.slowmo === 'off' || cfg.commentary !== 'on') return;
+    }
     const p = g.paddle;
     const landings = infos.filter(f => f.res.landing && f.res.landing.t > 0.05 && f.res.landing.t < 1.0)
       .sort((a, b) => a.res.landing.t - b.res.landing.t);
@@ -739,6 +776,40 @@ export class AssistManager {
     g.triggerTrialSlowmo({ reason, steps, humanReach, need, tRemain, aiX, ballX: near.res.landing.x, caught: cp?.multiCaught || 1 });
   }
 
+  /** 极限深算慢放：展示 AI 反复计算、淘汰候选并锁定唯一突破角的全过程 */
+  _checkDeepSlowmo(g, infos, cp) {
+    const p = g.paddle;
+    const landings = infos.filter(f => f.res.landing && f.res.landing.t > 0.03 && f.res.landing.t < 1.0)
+      .sort((a, b) => a.res.landing.t - b.res.landing.t);
+    if (!landings.length) return;
+    const near = landings[0];
+    const tRemain = near.res.landing.t;
+    const need = Math.abs(this.targetX - p.x);
+    const humanReach = DEEP.HUMAN_SPEED * Math.max(0, tRemain - DEEP.HUMAN_REACT);
+    // 深算下球速 1280+，人类几乎必然不可达；也允许“逼近钢墙缺口”触发
+    const gapX = g._gridX ? g._gridX(g.deep.gapCol) + (PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) / 2 : 240;
+    const nearGap = Math.abs(near.res.landing.x - gapX) < 90;
+    if (need <= humanReach + 22 && !nearGap) return;
+    const c = this._lastCompute || { iterations: 0, rounds: 3, candidates: DEEP.AI_BOUNCE_SAMPLES, beam: 3, offset: 0 };
+    const iterations = c.iterations || 0;
+    const rejected = Math.max(0, (c.candidates || 0) - 1);
+    const kills = cp?.summary?.now?.kills || 0;
+    const aiX = this.targetX;
+    const steps = [
+      `① 唯一突破口：钢墙仅第 ${g.deep.gapCol + 1}-${g.deep.gapCol + 2} 列留 ${(PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) * 2 - PHYSICS.BRICK_GAP}px 缝，球速 ${Math.round(g.ballSpeed)}px/s`,
+      `② 反复计算：本帧 ${iterations} 次推演（${c.rounds || 3} 轮 · ${DEEP.AI_LAUNCH_SAMPLES} 发射位 / ${c.candidates || DEEP.AI_BOUNCE_SAMPLES} 反弹角 / 3 杆前瞻）`,
+      `③ 淘汰收敛：剔除 ${rejected} 条撞钢墙弹道，角度收敛至偏移 ${(c.offset ?? 0).toFixed(2)} 的唯一突破角`,
+      `④ 人类极限：${tRemain.toFixed(2)}s 内需横移 ${Math.round(need)}px + 约 0.03° 控角，人类仅能 ±${Math.round(humanReach)}px`,
+      `⑤ AI 决策：提前锁定 x=${Math.round(aiX)}，预测 3 杆后${kills ? `击碎 ${kills} 块砖` : '穿缝进入目标区'}`,
+      `⑥ 执行：挡板 4200px/s 到位，球穿过窄缝完成人类不可能的击打`,
+    ];
+    g.triggerDeepSlowmo({
+      reason: '反复计算 · 唯一突破口', steps, humanReach, need, tRemain,
+      aiX, ballX: near.res.landing.x,
+      iterations, rounds: c.rounds || 3, candidates: c.candidates || DEEP.AI_BOUNCE_SAMPLES,
+    });
+  }
+
   _autoLaserStep(g, dt, canFire) {
     if (this.mode === 'auto' && this.autoLaser && canFire && g.hasLaser && g.laserTimer <= 0) {
       this._laserCd -= dt;
@@ -751,6 +822,7 @@ export class AssistManager {
   draw(ctx) {
     if (!this.unlocked || !this.showTrail) return;
     const g = this.game;
+    if (g.mode === 'custom' && g.custom && g.custom.cfg.trail === 'off') return;
     if (g.state !== 'playing') return;
     const plan = this.plan;
     if (!plan) return;

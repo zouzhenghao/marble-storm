@@ -1,7 +1,7 @@
 /** game.js — 打砖块核心编排：状态机、挡板接球、砖块击破、遗物/词缀/首领、计分、渲染 */
 import {
   VIEW, PHYSICS, FEEL, LEVELS, POWERUPS, BRICK_TYPES, SCORE, ACHIEVEMENTS,
-  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS, FALL, FRENZY, TRIAL,
+  ROGUE, ROGUE_ACTS, AFFIXES, BOSSES, ENDLESS, FALL, FRENZY, TRIAL, DEEP, CUSTOM_DEFAULT,
 } from './config.js';
 import { clamp, rand, pick, randInt, TAU } from './utils.js';
 import { collideBrick, resolveWalls, collidePaddle, normalizeSpeed } from './physics.js';
@@ -15,8 +15,10 @@ export class Game {
     this.fx = new Effects();
 
     this.state = 'menu';   // menu|playing|paused|levelClear|gameOver|summary|...
-    this.mode = 'classic'; // classic | rogue | endless | fall | frenzy | trial
-    this.wave = 0;         // 无尽挑战/陨落防线/弹幕狂潮/奇点试炼当前波次
+    this.mode = 'classic'; // classic | rogue | endless | fall | frenzy | trial | deep | custom
+    this.wave = 0;         // 无尽挑战/陨落防线/弹幕狂潮/奇点试炼/极限深算当前波次
+    this.deep = null;      // 极限深算运行态（AI 计算极限）
+    this.custom = null;    // 自定义实验室运行态
     this.trial = null;     // 奇点试炼运行态（AI 专属）
     this.fall = null;      // 陨落防线运行态：下压速度、生成计时、已生成行数
     this.frenzy = null;    // 弹幕狂潮运行态：随时间加速、难度档、分裂计时、狂热时刻
@@ -204,6 +206,8 @@ export class Game {
     else if (this.mode === 'fall') this._nextFallWave();
     else if (this.mode === 'frenzy') this._frenzyBeginWave(true);
     else if (this.mode === 'trial') this._trialBeginWave(true);
+    else if (this.mode === 'deep') this._deepBeginWave(true);
+    else if (this.mode === 'custom') this._customNextWave();
   }
 
   /* ---------------- 弹幕狂潮流程（下坠 + 无尽 + 多球） ---------------- */
@@ -420,11 +424,12 @@ export class Game {
     this.emitHud();
   }
 
-  /** 狂潮 / 奇点试炼砖块销毁登记（复用整行清除逻辑） */
+  /** 狂潮 / 奇点试炼 / 极限深算砖块销毁登记（复用整行清除逻辑） */
   _frenzyBrickDestroyed(br) {
     const isTrial = this.mode === 'trial';
-    const f = isTrial ? this.trial : this.frenzy;
-    if ((this.mode !== 'frenzy' && !isTrial) || !f || br.rowId == null || br._rowCounted === false) return;
+    const isDeep = this.mode === 'deep';
+    const f = isDeep ? this.deep : (isTrial ? this.trial : this.frenzy);
+    if ((this.mode !== 'frenzy' && !isTrial && !isDeep) || !f || br.rowId == null || br._rowCounted === false) return;
     const counts = f.rowCounts || (f.rowCounts = {});
     if (!(br.rowId in counts)) return;
     br._rowCounted = false;
@@ -437,8 +442,9 @@ export class Game {
 
   _frenzyRowSwept(rowId) {
     const isTrial = this.mode === 'trial';
-    if (this.state !== 'playing' || !(isTrial ? this.trial : this.frenzy)) return;
-    const base = isTrial ? 160 + this.wave * 40 : 90 + this.wave * 20;
+    const isDeep = this.mode === 'deep';
+    if (this.state !== 'playing' || !(isDeep ? this.deep : (isTrial ? this.trial : this.frenzy))) return;
+    const base = isDeep ? 260 + this.wave * 60 : (isTrial ? 160 + this.wave * 40 : 90 + this.wave * 20);
     const bonus = Math.round(base * this.rewardMul * (this.time < this.feverUntil ? FRENZY.FEVER_SCORE_MUL : 1));
     this.score += bonus; this.levelScore += bonus;
     this.audio.play('win');
@@ -469,6 +475,136 @@ export class Game {
       balls: this.balls.filter(b => b.alive).length,
       tier: f ? f.tier : 0, splits: f ? f.splits : 0, fever: f ? f.feverCount : 0,
     });
+  }
+
+  /* ---------------- 自定义实验室（Custom Lab） ---------------- */
+
+  startCustom(cfg) {
+    const c = { ...CUSTOM_DEFAULT, ...(cfg || {}) };
+    this.mode = 'custom';
+    this.relic = null;
+    this.wave = 1;
+    this.score = 0;
+    this.maxCombo = 0;
+    this.lives = Math.min(9, 4 + this.extraLives);
+    this.save.saveCustomConfig(c);
+    this._resetBattleCounters();
+    const px = (this.paddle && this.paddle.x) || 240;
+    this.paddle = new Paddle();
+    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * this.paddleMul / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * this.paddleMul / 2 - 0.1);
+    this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
+    this.paddle.targetX = this.paddle.x;
+    this.balls = []; this.powerups = []; this.lasers = []; this.bricks = [];
+    this.livesPerLevel = this.lives;
+    this.levelScore = 0; this.lostThisLevel = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
+    this.nextBallType = 'normal';
+    this.ballSpeed = { slow: 340, normal: 430, fast: 620, extreme: 1280 }[c.speed] || 430;
+    this.custom = {
+      cfg: c, elapsed: 0, waveTime: 0,
+      fallSpeed: { off: 0, slow: 8, normal: 16, fast: 30 }[c.fall] || 0,
+      spawnTimer: 4.5, splitTimer: 10, spawned: 0,
+    };
+    this.trialSlow = null;
+    this.fx.clear();
+    if (c.fall === 'off') {
+      const lb = new LevelBuilder();
+      lb.rect(8, 4, 'normal', 110);
+      lb.row(6, 'tough', 96, 0.5);
+      this.bricks.push(...lb.bricks);
+      this.brickTotal = lb.bricks.length;
+      this.bricksLeft = lb.bricks.length;
+    } else {
+      this._customSpawnRow(100);
+      this._customSpawnRow(140);
+    }
+    this._spawnStuckBalls(1);
+    this.level = { name: `自定义实验室 · 第 ${this.wave} 波`, tip: null };
+    this.state = 'playing';
+    this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    if (this.on.customApply) this.on.customApply(c);
+    this.on.screen?.('playing');
+    this.on.toast?.(`⚙ 自定义实验室启动 · 轨迹${c.trail === 'on' ? '开' : '关'} · 道具${c.power} · 球速${c.speed}`, '#7fd3ff', 2800);
+    this.emitHud();
+  }
+
+  _customSpawnRow(top) {
+    const c = this.custom;
+    if (!c || c.cfg.fall === 'off') return;
+    const alive = this.bricks.filter(b => b.alive);
+    const minY = alive.length ? Math.min(...alive.map(b => b.y)) : 150;
+    const y = Math.min(top, minY - 30);
+    const builder = new FrenzyBuilder({ tier: Math.min(5, (this.wave - 1) % 6) });
+    const added = builder.buildRow(Math.max(50, y));
+    this.bricks.push(...added);
+    this.brickTotal += added.filter(b => b.type !== 'steel').length;
+    this.bricksLeft = this.bricks.filter(b => b.alive && b.type !== 'steel').length;
+    c.spawned++;
+  }
+
+  _updateCustom(dt) {
+    const c = this.custom;
+    if (!c || this.state !== 'playing') return;
+    c.elapsed += dt;
+    c.waveTime += dt;
+    if (c.fallSpeed > 0) {
+      let lowest = 0;
+      for (const br of this.bricks) {
+        if (!br.alive) continue;
+        br.y += c.fallSpeed * dt;
+        if (br.y + br.h / 2 > lowest) lowest = br.y + br.h / 2;
+      }
+      if (lowest >= FALL.LIMIT_Y) {
+        this.on.toast?.('⚙ 自定义：砖块触及底线', '#ff5e6c', 2000);
+        this._gameOver();
+        return;
+      }
+      c.spawnTimer -= dt;
+      if (c.spawnTimer <= 0) { c.spawnTimer = 5; this._customSpawnRow(100); }
+    }
+    // 球数上限：定时补齐分裂
+    const cap = Number(c.cfg.balls) || 6;
+    if (cap > 1) {
+      c.splitTimer -= dt;
+      if (c.splitTimer <= 0) {
+        c.splitTimer = 10;
+        const room = cap - this.balls.filter(b => b.alive).length;
+        const src = this.balls.filter(b => b.alive && !b.stuck);
+        if (room > 0 && src.length) {
+          const b = src[0];
+          const a = Math.atan2(b.vx, -b.vy);
+          const nb = new Ball(b.x, b.y, 0, 0, b.type, b.r);
+          nb.stuck = false;
+          nb.vx = Math.sin(a + 0.3) * this.ballSpeed;
+          nb.vy = -Math.cos(a + 0.3) * this.ballSpeed;
+          this.balls.push(nb);
+        }
+      }
+    }
+    this.emitHud();
+  }
+
+  _customWaveClear() {
+    const bonus = 300 + this.wave * 120;
+    this.score += bonus; this.levelScore += bonus;
+    const stars = Math.round(2 * this.rewardMul);
+    this.save.addStars(stars);
+    this.audio.play('win');
+    this.fx.screenFlash('#7fd3ff', 0.5);
+    this.emitHud();
+    this.on.screen?.('customWave', { wave: this.wave, score: this.score, bonus, stars, lives: this.lives });
+  }
+
+  _customNextWave() {
+    if (this.mode !== 'custom' || !this.custom) return;
+    this.wave++;
+    this.balls = [];
+    this._spawnStuckBalls(1);
+    this.bricks = []; this.powerups = [];
+    this.level = { name: `自定义实验室 · 第 ${this.wave} 波`, tip: null };
+    this.state = 'playing';
+    this.on.screen?.('playing');
+    this.emitHud();
   }
 
   /* ---------------- 奇点试炼流程（AI 专属：仅战术核心可通过） ---------------- */
@@ -699,6 +835,231 @@ export class Game {
     });
   }
 
+  /* ---------------- 极限深算流程（AI 计算极限 · 单球 · 唯一突破缝） ---------------- */
+
+  /** 8 列网格中第 c 列的中心 x（与 LevelBuilder.pattern 一致） */
+  _gridX(c) {
+    const step = PHYSICS.BRICK_W + PHYSICS.BRICK_GAP;
+    return (VIEW.W - (8 * step - PHYSICS.BRICK_GAP)) / 2 + PHYSICS.BRICK_W / 2 + c * step;
+  }
+
+  startDeep() {
+    this.mode = 'deep';
+    this.relic = null;
+    this.wave = 1;
+    this.score = 0;
+    this.maxCombo = 0;
+    this.lives = DEEP.START_LIVES;
+    const best = this.save.data.deepBest || (this.save.data.deepBest = {});
+    best.runs = (best.runs || 0) + 1;
+    this.save.save();
+    this._resetBattleCounters();
+    const px = (this.paddle && this.paddle.x) || 240;
+    this.paddle = new Paddle();
+    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * DEEP.PADDLE_MUL / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * DEEP.PADDLE_MUL / 2 - 0.1);
+    this.paddle.setWidth(PHYSICS.PADDLE_W * DEEP.PADDLE_MUL);
+    this.paddle.targetX = this.paddle.x;
+    this.balls = []; this.powerups = []; this.lasers = []; this.bricks = [];
+    this.livesPerLevel = this.lives;
+    this.levelScore = 0; this.lostThisLevel = 0;
+    this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
+    this.nextBallType = 'normal';
+    this.ballSpeed = DEEP.BALL_SPEED_BASE;
+    this.deep = {
+      elapsed: 0, waveTime: 0, speed: DEEP.SPEED_BASE,
+      spawnEvery: DEEP.SPAWN_BASE, spawnTimer: DEEP.SPAWN_BASE,
+      spawned: 0, nextGap: 0, gapCol: DEEP.GAP_COLS[0], lastKind: 'target',
+      iterations: 0, slowmos: 0, lastSlowAt: -99, lost: 0,
+      rowCounts: {}, nextRowId: 1,
+    };
+    this.trialSlow = null;
+    this._deepWarned = false;
+    this.fx.clear();
+    // 开局：固定钢墙闸门在下、可击破目标在上——球必须穿过唯一窄缝才能打到目标砖
+    this._deepSpawnRow(104, 'target');
+    this._deepSpawnWall();
+    this._spawnStuckBalls(1);
+    this.level = { name: `极限深算 · 第 ${this.wave}/${DEEP.GOAL_WAVES} 波`, tip: null };
+    this.state = 'playing';
+    this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    this.on.deepLock?.(true);
+    this.on.screen?.('playing');
+    this.on.toast?.('🧮 极限深算：道具近乎为零 · 钢墙仅留唯一突破口 · 战术核心 3 杆反复推演', '#7fd3ff', 4200);
+    this.emitHud();
+  }
+
+  /** 固定钢墙闸门：永远只留一处缺口，缺口位置随波次交替；钢墙不下压、不计入触底失败 */
+  _deepSpawnWall() {
+    const d = this.deep;
+    if (!d) return;
+    // 清除上一波钢墙
+    for (const br of this.bricks) if (br.type === 'steel') br.alive = false;
+    this.bricks = this.bricks.filter(b => b.alive);
+    const gapCol = DEEP.GAP_COLS[d.nextGap % DEEP.GAP_COLS.length];
+    d.nextGap++;
+    d.gapCol = gapCol;
+    const gapCols = new Set([gapCol, (gapCol + 1) % 8]);
+    for (let c = 0; c < 8; c++) {
+      if (gapCols.has(c)) continue; // 唯一突破口（2 格宽）
+      const br = new Brick(this._gridX(c), DEEP.WALL_Y, 'steel');
+      br.deepWall = true;
+      this.bricks.push(br);
+    }
+    this.on.toast?.(`🧱 钢墙唯一突破口：第 ${gapCol + 1}-${gapCol + 2} 列（宽 ${(PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) * 2 - PHYSICS.BRICK_GAP}px）`, '#7fd3ff', 1800);
+  }
+
+  /** 生成一行可击破目标砖（从上方持续下压，逼近失控线即失败） */
+  _deepSpawnRow(top) {
+    const d = this.deep;
+    if (!d) return;
+    const alive = this.bricks.filter(b => b.alive && b.type !== 'steel');
+    const minY = alive.length ? Math.min(...alive.map(b => b.y)) : 160;
+    const y = Math.min(top, minY - 34);
+    const rowId = d.nextRowId++;
+    d.rowCounts[rowId] = 0;
+    const pool = ['normal', 'normal', 'tough', 'tough', 'hard', 'bomb', 'gold'];
+    const added = [];
+    for (let c = 0; c < 8; c++) {
+      const type = pool[(c + d.spawned + this.wave) % pool.length];
+      added.push(new Brick(this._gridX(c), y, type));
+    }
+    for (const br of added) {
+      br.rowId = rowId;
+      br._rowCounted = true;
+      this.brickTotal++;
+      d.rowCounts[rowId]++;
+    }
+    this.bricks.push(...added);
+    this.bricksLeft = this.bricks.filter(b => b.alive && b.type !== 'steel').length;
+    d.spawned++;
+  }
+
+  /** 记录 AI 的单帧推演次数（用于「千锤百炼」成就与慢放解说） */
+  recordDeepCompute(n) {
+    if (this.mode !== 'deep' || !this.deep || !n) return;
+    this.deep.iterations += n;
+    if (this.deep.iterations >= 2000) this._unlock('deepIter');
+  }
+
+  /** 极限深算专属超慢放 + 反复计算解说 */
+  triggerDeepSlowmo(info) {
+    if (this.mode !== 'deep' || this.state !== 'playing' || !this.deep) return false;
+    const now = this.deep.elapsed;
+    if (this.trialSlow || now - (this.deep.lastSlowAt ?? -99) < DEEP.SLOWMO_COOLDOWN) return false;
+    this.deep.lastSlowAt = now;
+    this.deep.slowmos++;
+    this.slowUntil = Math.max(this.slowUntil, this.time + DEEP.SLOWMO_GAME_TIME);
+    this.trialSlow = { start: this.time, end: this.time + DEEP.SLOWMO_GAME_TIME, info, deep: true };
+    this.audio.play('powerup');
+    this.fx.screenFlash('#7fd3ff', 0.35);
+    this.on.toast?.(`⏱ 极限慢放 0.078× · ${info.steps[0]}`, '#7fd3ff', 2800);
+    this.emitHud();
+    return true;
+  }
+
+  _updateDeep(dt) {
+    const d = this.deep;
+    if (!d || this.state !== 'playing') return;
+    if (this.trialSlow && this.time >= this.trialSlow.end) this.trialSlow = null;
+    d.elapsed += dt;
+    d.waveTime += dt;
+    d.speed = Math.min(DEEP.SPEED_MAX, DEEP.SPEED_BASE + d.elapsed * DEEP.SPEED_PER_SEC);
+    d.spawnEvery = Math.max(DEEP.SPAWN_MIN, DEEP.SPAWN_BASE - d.elapsed * DEEP.SPAWN_PER_SEC);
+    const wantSpeed = Math.min(DEEP.BALL_SPEED_MAX, DEEP.BALL_SPEED_BASE + d.elapsed * DEEP.BALL_SPEED_PER_SEC);
+    if (Math.abs(wantSpeed - this.ballSpeed) > 0.5) {
+      this.ballSpeed = wantSpeed;
+      for (const b of this.balls) if (b.alive && !b.stuck) normalizeSpeed(b, wantSpeed);
+    }
+
+    let lowest = 0;
+    for (const br of this.bricks) {
+      if (!br.alive || br.type === 'steel') continue; // 固定钢墙不下压、不触底
+      br.y += d.speed * dt;
+      if (br.y + br.h / 2 > lowest) lowest = br.y + br.h / 2;
+    }
+    if (!this._deepWarned && lowest >= DEEP.LIMIT_Y - 70) {
+      this._deepWarned = true;
+      this.on.toast?.('⚠ 钢墙逼近失控线：必须命中唯一突破口', '#ff5e6c', 1800);
+    }
+    if (lowest >= DEEP.LIMIT_Y) {
+      this.on.toast?.('🧮 推演中断：砖块触及失控线', '#ff5e6c', 2200);
+      this.fx.screenFlash('#ff2e4c', 0.7);
+      this._gameOver();
+      return;
+    }
+
+    d.spawnTimer -= dt;
+    if (d.spawnTimer <= 0) {
+      d.spawnTimer += d.spawnEvery;
+      this._deepSpawnRow(100);
+    }
+    if (d.waveTime >= DEEP.WAVE_SECONDS) {
+      d.waveTime -= DEEP.WAVE_SECONDS;
+      this.state = 'levelClear';
+      this._deepWaveClear();
+      return;
+    }
+    this.emitHud();
+  }
+
+  _deepWaveClear() {
+    const d = this.deep;
+    const bonus = Math.round(DEEP.WAVE_BONUS(this.wave) * this.rewardMul);
+    this.score += bonus; this.levelScore += bonus;
+    const stars = Math.round((2 + this.wave) * this.rewardMul);
+    this.save.addStars(stars);
+    const best = this.save.data.deepBest || (this.save.data.deepBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, this.wave);
+    best.bestScore = Math.max(best.bestScore || 0, this.score);
+    this.save.save();
+    this.audio.play('win');
+    this.fx.screenFlash('#7fd3ff', 0.5);
+    this.fx.burst(VIEW.W / 2, 300, '#7fd3ff', 36, { speed: 300, life: 1.0 });
+    this.emitHud();
+    this.on.screen?.('deepWave', {
+      wave: this.wave, goal: DEEP.GOAL_WAVES, score: this.score, bonus, stars,
+      lives: this.lives, maxCombo: this.maxCombo, iterations: d ? d.iterations : 0,
+      slowmos: d ? d.slowmos : 0,
+    });
+  }
+
+  _deepBeginWave(fromClear = false) {
+    if (this.mode !== 'deep' || !this.deep) return;
+    if (this.wave >= DEEP.GOAL_WAVES) { this._deepVictory(); return; }
+    this.wave++;
+    this.livesPerLevel = Math.max(1, this.lives);
+    this.level = { name: `极限深算 · 第 ${this.wave}/${DEEP.GOAL_WAVES} 波`, tip: null };
+    this._deepSpawnWall(); // 新波切换突破口位置
+    this.state = 'playing';
+    this.on.screen?.('playing');
+    if (fromClear) this.on.toast?.(`🧮 第 ${this.wave - 1} 波推演通过 · 进入第 ${this.wave} 波`, '#7fd3ff', 2000);
+    this._deepWarned = false;
+    this.emitHud();
+  }
+
+  _deepVictory() {
+    const d = this.deep;
+    const best = this.save.data.deepBest || (this.save.data.deepBest = {});
+    best.wins = (best.wins || 0) + 1;
+    best.bestWave = Math.max(best.bestWave || 0, DEEP.GOAL_WAVES);
+    best.bestScore = Math.max(best.bestScore || 0, this.score);
+    const rank = this.save.addDeepResult({ name: this.save.data.playerName || '弹珠侠', score: this.score, wave: DEEP.GOAL_WAVES, date: Date.now() });
+    this.save.save();
+    this._unlock('deepPass');
+    if (d && d.iterations >= 2000) this._unlock('deepIter');
+    this.state = 'levelClear';
+    this.audio.play('win');
+    this.fx.screenFlash('#7fd3ff', 0.8);
+    this.fx.burst(VIEW.W / 2, 280, '#7fd3ff', 60, { speed: 360, life: 1.4 });
+    this.on.deepLock?.(false);
+    this.emitHud();
+    this.on.screen?.('deepWin', {
+      wave: DEEP.GOAL_WAVES, score: this.score, rank,
+      iterations: d ? d.iterations : 0, slowmos: d ? d.slowmos : 0,
+      lost: d ? d.lost : 0,
+    });
+  }
+
   /* ---------------- 陨落防线流程 ---------------- */
 
   startFall() {
@@ -858,7 +1219,12 @@ export class Game {
     if (this.state === 'playing') { this.state = 'paused'; this.on.screen?.('paused'); }
     else if (this.state === 'paused') { this.state = 'playing'; this.on.screen?.('playing'); }
   }
-  toMenu() { this.state = 'menu'; this.audio.stopMusic(); this.on.screen?.('menu'); }
+  toMenu() {
+    this.on.trialLock?.(false);
+    this.on.deepLock?.(false);
+    this.on.customLock?.(false);
+    this.state = 'menu'; this.audio.stopMusic(); this.on.screen?.('menu');
+  }
 
   /* ---------------- 裂隙远征（Rogue）战斗流程 ---------------- */
 
@@ -955,9 +1321,14 @@ export class Game {
 
   /** 当前时间流速倍率：奇点慢放使用专属倍率，其余模式保持原手感 */
   _slowFactor() {
-    return this.time < this.slowUntil
-      ? (this.mode === 'trial' ? TRIAL.SLOWMO_SCALE : FEEL.SLOWMO_SCALE)
-      : 1;
+    if (this.time >= this.slowUntil) return 1;
+    if (this.mode === 'deep') return DEEP.SLOWMO_SCALE;
+    if (this.mode === 'trial') return TRIAL.SLOWMO_SCALE;
+    if (this.mode === 'custom' && this.custom) {
+      const sm = this.custom.cfg.slowmo;
+      return sm === 'ultra' ? DEEP.SLOWMO_SCALE : sm === 'normal' ? TRIAL.SLOWMO_SCALE : 1;
+    }
+    return FEEL.SLOWMO_SCALE;
   }
 
   /** 奇点慢放：AI 抵达人类反应极限不可达的位置时，自动放慢并展示推演过程 */
@@ -999,6 +1370,16 @@ export class Game {
     // 奇点试炼：AI 专属高压下坠 + 多球齐射
     if (this.mode === 'trial') {
       this._updateTrial(dt);
+      if (this.state !== 'playing') { this.fx.update(dtReal); this.emitHud(); return; }
+    }
+    // 极限深算：单球 + 唯一突破缝 + 超慢慢放
+    if (this.mode === 'deep') {
+      this._updateDeep(dt);
+      if (this.state !== 'playing') { this.fx.update(dtReal); this.emitHud(); return; }
+    }
+    // 自定义实验室：按玩家配置运行
+    if (this.mode === 'custom') {
+      this._updateCustom(dt);
       if (this.state !== 'playing') { this.fx.update(dtReal); this.emitHud(); return; }
     }
 
@@ -1219,7 +1600,7 @@ export class Game {
     const per = this.relic && this.relic.comboPer ? this.relic.comboPer : SCORE.COMBO_PER;
     const lv = Math.min(SCORE.COMBO_MAX, 1 + Math.floor(combo / per) * SCORE.COMBO_STEP);
     const fever = this.mode === 'frenzy' && this.time < this.feverUntil ? FRENZY.FEVER_SCORE_MUL : 1;
-    const trial = this.mode === 'trial' ? TRIAL.SCORE_MUL : 1;
+    const trial = this.mode === 'trial' ? TRIAL.SCORE_MUL : (this.mode === 'deep' ? DEEP.SCORE_MUL : 1);
     return lv * this.comboBonus * (this.time < this.doubleUntil ? 2 : 1) * fever * trial;
   }
 
@@ -1257,6 +1638,10 @@ export class Game {
   }
 
   _powerupChance() {
+    if (this.mode === 'deep') return DEEP.POWER_CHANCE;
+    if (this.mode === 'custom' && this.custom) {
+      return { none: 0, low: 0.02, normal: 0.07, high: 0.30 }[this.custom.cfg.power] ?? 0.07;
+    }
     if (this.mode === 'trial') return TRIAL.POWER_CHANCE;
     if (this.mode === 'frenzy') {
       const tier = this.frenzy ? this.frenzy.tier : 0;
@@ -1269,6 +1654,10 @@ export class Game {
     if (!force && this.powerups.length >= 7) return;
     if (this.powerups.length >= 10) return;
     const isTrial = this.mode === 'trial';
+    if (this.mode === 'deep') {
+      this.powerups.push(new PowerUp(x, y, pick(DEEP.POWERUP_POOL)));
+      return;
+    }
     const allowBrake = this.mode === 'fall' || this.mode === 'frenzy';
     const ballsAlive = this.balls.filter(b => b.alive).length;
     // 满球（≥上限）时不再刷新多重弹道具：刷出来也分裂不了，只会变成无效道具；
@@ -1672,6 +2061,22 @@ export class Game {
 
   _levelClear() {
     if (this.state !== 'playing') return;
+    if (this.mode === 'custom') {
+      if (this.custom && this.custom.cfg.fall === 'off') {
+        this.state = 'levelClear';
+        this._customWaveClear();
+      } else if (this.custom) {
+        this.custom.spawnTimer = Math.min(this.custom.spawnTimer, 0.4);
+      }
+      return;
+    }
+    if (this.mode === 'deep') {
+      if (this.deep) {
+        this.deep.spawnTimer = Math.min(this.deep.spawnTimer, 0.3);
+        this.on.toast?.('🧮 目标清空！下一道钢墙即将降临', '#7fd3ff', 1200);
+      }
+      return;
+    }
     if (this.mode === 'trial') {
       // 奇点试炼：清空砖块不算过关，立即催生新行；过波只看存活时间
       if (this.trial) {
@@ -1774,6 +2179,11 @@ export class Game {
     this.state = 'gameOver';
     this.audio.play('lose');
     if (this.mode === 'rogue') { this.on.rogueDefeat?.(); return; }
+    if (this.mode === 'custom') {
+      this.on.customLock?.(false);
+      this.on.screen?.('customOver', { wave: this.wave, score: this.score, cfg: this.custom ? this.custom.cfg : null });
+      return;
+    }
     if (this.mode === 'endless') {
       const rank = this.save.addEndlessResult({ name: this.save.data.playerName || '弹珠侠', score: this.score, wave: this.wave, date: Date.now() });
       this.on.screen?.('endlessOver', { wave: this.wave, score: this.score, bricksLeft: this.bricksLeft, rank });
@@ -1798,6 +2208,13 @@ export class Game {
         slowmos: this.trial ? this.trial.slowmos : 0 });
       return;
     }
+    if (this.mode === 'deep') {
+      const rank = this.save.addDeepResult({ name: this.save.data.playerName || '弹珠侠', score: this.score, wave: this.wave, date: Date.now() });
+      this.on.deepLock?.(false);
+      this.on.screen?.('deepOver', { wave: this.wave, goal: DEEP.GOAL_WAVES, score: this.score, rank,
+        iterations: this.deep ? this.deep.iterations : 0, slowmos: this.deep ? this.deep.slowmos : 0 });
+      return;
+    }
     const entry = { name: this.save.data.playerName || '弹珠侠', score: this.score, level: this.levelIndex + 1, date: Date.now() };
     const rank = this.save.addLeaderboard(entry);
     this.on.screen?.('gameOver', { score: this.score, level: this.levelIndex + 1, bricksLeft: this.bricksLeft, rank });
@@ -1816,16 +2233,20 @@ export class Game {
       mode: this.mode,
       endless: this.mode === 'endless', fall: this.mode === 'fall', frenzy: this.mode === 'frenzy',
       trial: this.mode === 'trial', trialGoal: TRIAL.GOAL_WAVES, wave: this.wave,
+      deep: this.mode === 'deep', deepGoal: DEEP.GOAL_WAVES,
+      custom: this.mode === 'custom', customCfg: this.custom ? this.custom.cfg : null,
+      gapCol: this.deep ? this.deep.gapCol : -1, iterations: this.deep ? this.deep.iterations : 0,
       slowmo: this.trialSlow ? Math.max(0, this.trialSlow.end - this.time) : 0,
-      slowmos: this.trial ? this.trial.slowmos : 0,
-      fallLimit: this.mode === 'trial' ? TRIAL.LIMIT_Y : (this.mode === 'frenzy' ? FRENZY.LIMIT_Y : FALL.LIMIT_Y),
+      slowmos: this.trial ? this.trial.slowmos : (this.deep ? this.deep.slowmos : 0),
+      fallLimit: this.mode === 'deep' ? DEEP.LIMIT_Y : (this.mode === 'trial' ? TRIAL.LIMIT_Y : (this.mode === 'frenzy' ? FRENZY.LIMIT_Y : FALL.LIMIT_Y)),
       fallRows: this.fall ? `${this.fall.spawned}/${this.fall.totalRows}` : '',
       ballCount: this.balls.filter(b => b.alive).length,
       fever: Math.max(0, this.feverUntil - this.time),
       tier: this.mode === 'trial' ? (this.trial ? this.trial.tier : 2) : (this.frenzy ? this.frenzy.tier : 0),
-      fallSpeed: this.mode === 'trial' ? (this.trial ? this.trial.speed : 0) : (this.frenzy ? this.frenzy.speed : (this.fall ? this.fall.speed : 0)),
-      waveProgress: this.mode === 'trial' ? (this.trial ? clamp(this.trial.waveTime / TRIAL.WAVE_SECONDS, 0, 1) : 0)
-        : (this.frenzy ? clamp(this.frenzy.waveTime / FRENZY.WAVE_SECONDS, 0, 1) : 0),
+      fallSpeed: this.mode === 'custom' ? (this.custom ? this.custom.fallSpeed : 0) : (this.mode === 'deep' ? (this.deep ? this.deep.speed : 0) : (this.mode === 'trial' ? (this.trial ? this.trial.speed : 0) : (this.frenzy ? this.frenzy.speed : (this.fall ? this.fall.speed : 0)))),
+      waveProgress: this.mode === 'deep' ? (this.deep ? clamp(this.deep.waveTime / DEEP.WAVE_SECONDS, 0, 1) : 0)
+        : (this.mode === 'trial' ? (this.trial ? clamp(this.trial.waveTime / TRIAL.WAVE_SECONDS, 0, 1) : 0)
+          : (this.frenzy ? clamp(this.frenzy.waveTime / FRENZY.WAVE_SECONDS, 0, 1) : 0)),
       level: this.levelIndex + 1, levelName: this.level?.name || '',
       score: this.score, lives: this.lives, livesTotal: this.livesPerLevel,
       bricksLeft: this.bricksLeft, brickTotal: this.brickTotal, combo,
@@ -1898,12 +2319,15 @@ export class Game {
       ctx.restore();
     }
 
-    // 陨落防线 / 弹幕狂潮 / 奇点试炼：底部危险线，越接近越醒目
-    if (this.mode === 'fall' || this.mode === 'frenzy' || this.mode === 'trial') {
+    // 陨落防线 / 弹幕狂潮 / 奇点试炼 / 极限深算：底部危险线，越接近越醒目
+    if (this.mode === 'fall' || this.mode === 'frenzy' || this.mode === 'trial' || this.mode === 'deep'
+      || (this.mode === 'custom' && this.custom && this.custom.fallSpeed > 0)) {
+      const isCu = this.mode === 'custom';
+      const isDp = this.mode === 'deep';
       const isTr = this.mode === 'trial';
       const isFr = this.mode === 'frenzy';
-      const limitY = isTr ? TRIAL.LIMIT_Y : (isFr ? FRENZY.LIMIT_Y : FALL.LIMIT_Y);
-      const warnY = isTr ? TRIAL.WARN_Y : (isFr ? FRENZY.WARN_Y : FALL.WARN_Y);
+      const limitY = isDp ? DEEP.LIMIT_Y : (isTr ? TRIAL.LIMIT_Y : (isFr ? FRENZY.LIMIT_Y : FALL.LIMIT_Y));
+      const warnY = isDp ? DEEP.WARN_Y : (isTr ? TRIAL.WARN_Y : (isFr ? FRENZY.WARN_Y : FALL.WARN_Y));
       let lowest = 0;
       for (const br of this.bricks) if (br.alive) lowest = Math.max(lowest, br.y + br.h / 2);
       const danger = clamp((lowest - warnY) / (limitY - warnY), 0, 1);
@@ -1916,7 +2340,7 @@ export class Game {
       ctx.setLineDash([]);
       ctx.globalAlpha = 0.7;
       ctx.fillStyle = ctx.strokeStyle; ctx.font = 'bold 11px system-ui';
-      ctx.textAlign = 'right'; ctx.fillText(isTr ? '🤖 奇点失控线' : (isFr ? '🔥 失控线' : '☄ 失败线'), PHYSICS.WALL_RIGHT - 6, limitY - 8);
+      ctx.textAlign = 'right'; ctx.fillText(isDp ? '🧮 深算失控线' : (isCu ? '⚙ 自定义底线' : (isTr ? '🤖 奇点失控线' : (isFr ? '🔥 失控线' : '☄ 失败线'))), PHYSICS.WALL_RIGHT - 6, limitY - 8);
       if (this.time < this.brakeUntil) {
         ctx.globalAlpha = 0.85;
         ctx.fillStyle = '#9ad9ff'; ctx.font = 'bold 13px system-ui';
@@ -1957,12 +2381,56 @@ export class Game {
         ctx.fillRect(PHYSICS.WALL_LEFT, limitY + 12, w * p, 5);
         ctx.font = '10px system-ui'; ctx.fillStyle = '#93a9cc';
         ctx.textAlign = 'right'; ctx.fillText(`第 ${this.wave}/${TRIAL.GOAL_WAVES} 波 ${Math.ceil(TRIAL.WAVE_SECONDS - this.trial.waveTime)}s · 下压 ${this.trial.speed.toFixed(0)}px/s · 球速 ${this.ballSpeed.toFixed(0)}`, PHYSICS.WALL_RIGHT - 6, limitY + 27);
+      } else if (isDp && this.deep) {
+        const p = clamp(this.deep.waveTime / DEEP.WAVE_SECONDS, 0, 1);
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(PHYSICS.WALL_LEFT, limitY + 12, w, 5);
+        ctx.fillStyle = '#7fd3ff';
+        ctx.fillRect(PHYSICS.WALL_LEFT, limitY + 12, w * p, 5);
+        ctx.font = '10px system-ui'; ctx.fillStyle = '#93a9cc';
+        ctx.textAlign = 'right'; ctx.fillText(`第 ${this.wave}/${DEEP.GOAL_WAVES} 波 · 球速 ${this.ballSpeed.toFixed(0)} · 推演 ${this.deep.iterations} 次`, PHYSICS.WALL_RIGHT - 6, limitY + 27);
       }
       ctx.restore();
     }
-    // 奇点慢放：人类可达范围 vs AI 实际落位 + 逐条推演解说
-    if (this.mode === 'trial' && this.trialSlow) {
+    // 极限深算：高亮钢墙唯一突破口
+    if (this.mode === 'deep' && this.deep) {
+      const gapX = this._gridX(this.deep.gapCol) + (PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) / 2;
+      const gapW = (PHYSICS.BRICK_W + PHYSICS.BRICK_GAP) * 2 - PHYSICS.BRICK_GAP;
+      ctx.save();
+      ctx.globalAlpha = 0.18 + 0.1 * Math.sin(this.time * 5);
+      ctx.fillStyle = '#ffd166';
+      ctx.fillRect(gapX - gapW / 2 + 2, PHYSICS.WALL_TOP, gapW - 4, DEEP.WALL_Y - PHYSICS.WALL_TOP);
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
+      ctx.beginPath(); ctx.moveTo(gapX, PHYSICS.WALL_TOP + 50); ctx.lineTo(gapX, DEEP.WALL_Y - 12); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = 'bold 10px system-ui'; ctx.fillStyle = '#ffd166'; ctx.textAlign = 'center';
+      ctx.fillText('▼ 唯一突破口', gapX, PHYSICS.WALL_TOP + 46);
+      ctx.restore();
+    }
+    // 狂热时刻：画面顶部脉动光带 + 球数提示
+    if (this.mode === 'frenzy' && this.time < this.feverUntil) {
+      ctx.save();
+      const pulse = 0.25 + 0.2 * Math.sin(this.time * 8);
+      ctx.globalAlpha = pulse;
+      const g2 = ctx.createLinearGradient(0, PHYSICS.WALL_TOP, 0, PHYSICS.WALL_TOP + 70);
+      g2.addColorStop(0, '#c9a3ff'); g2.addColorStop(1, 'rgba(201,163,255,0)');
+      ctx.fillStyle = g2; ctx.fillRect(0, PHYSICS.WALL_TOP, W, 70);
+      ctx.restore();
+    }
+
+    for (const br of this.bricks) br.draw(ctx);
+    for (const pu of this.powerups) pu.draw(ctx);
+    for (const ls of this.lasers) ls.draw(ctx);
+    this.paddle.draw(ctx, this.hasLaser);
+    for (const b of this.balls) b.draw(ctx);
+
+    // 奇点 / 极限慢放：人类可达范围 vs AI 实际落位 + 反复计算过程与逐条推演解说
+    if ((this.mode === 'trial' || this.mode === 'deep'
+      || (this.mode === 'custom' && this.custom && this.custom.cfg.commentary === 'on')) && this.trialSlow) {
       const sl = this.trialSlow, info = sl.info || {};
+      const isDeep = !!(sl.deep || this.mode === 'deep');
       const prog = clamp((this.time - sl.start) / Math.max(0.01, sl.end - sl.start), 0, 1);
       ctx.save();
       // 慢放边框
@@ -1989,24 +2457,41 @@ export class Game {
       ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
       ctx.fillText('AI 已就位', aiX, PHYSICS.PADDLE_Y + 36);
 
-      // 推演解说卡：逐条揭示 AI 的完成路径
-      const bx = 32, by = 412, bw = VIEW.W - 64, bh = 162;
-      ctx.globalAlpha = 0.92;
-      ctx.fillStyle = 'rgba(9,18,42,0.92)';
-      ctx.strokeStyle = '#7fd3ff'; ctx.lineWidth = 1.5;
+      // 推演解说卡：逐条揭示 AI 的完成路径（深算模式展示反复迭代）
+      const steps = info.steps || [];
+      const bx = 32, by = isDeep ? 316 : 412, bw = VIEW.W - 64;
+      const bh = isDeep ? (72 + steps.length * 25 + 34) : 162;
+      ctx.globalAlpha = 0.94;
+      ctx.fillStyle = 'rgba(9,18,42,0.94)';
+      ctx.strokeStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#7fd3ff'; ctx.font = 'bold 13px system-ui';
-      ctx.fillText(`⏱ 奇点慢放 · ${info.reason || '人类不可达'}`, bx + 14, by + 24);
+      ctx.fillStyle = isDeep ? '#ffd166' : '#7fd3ff'; ctx.font = 'bold 13px system-ui';
+      ctx.fillText(isDeep ? `⏱ 极限慢放 0.078× · ${info.reason || '唯一突破口'}` : `⏱ 奇点慢放 · ${info.reason || '人类不可达'}`, bx + 14, by + 24);
       ctx.fillStyle = '#93a9cc'; ctx.font = '10px system-ui';
-      ctx.fillText('战术核心推演解说（AI 如何完成）', bx + 14, by + 40);
-      const steps = info.steps || [];
+      ctx.fillText(isDeep
+        ? `战术核心反复推演 · 累计 ${this.deep ? this.deep.iterations : 0} 次 · 本帧 ${info.iterations || 0} 次`
+        : '战术核心推演解说（AI 如何完成）', bx + 14, by + 40);
+      if (isDeep) {
+        // 迭代进度条：把“反复计算”的过程可视化
+        const bw2 = bw - 28;
+        const iters = info.iterations || 1;
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(bx + 14, by + 48, bw2, 4);
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(bx + 14, by + 48, bw2 * clamp(prog * 1.15, 0, 1), 4);
+        ctx.fillStyle = '#93a9cc'; ctx.font = '9px system-ui';
+        ctx.fillText(`${info.rounds || 3} 轮迭代 · ${info.candidates || 0} 个候选角 → 1 个突破角`, bx + 14, by + 62);
+      }
+      const stepTop = isDeep ? by + 78 : by + 62;
+      const stepGap = isDeep ? 25 : 27;
       for (let i = 0; i < steps.length; i++) {
-        if (prog < i * 0.11) continue;
+        if (prog < i * (isDeep ? 0.085 : 0.11)) continue;
         ctx.globalAlpha = 0.95;
-        ctx.fillStyle = i === 1 ? '#ffb3c1' : '#e6f1ff';
-        ctx.font = '11px system-ui';
-        ctx.fillText(steps[i], bx + 14, by + 62 + i * 27);
+        ctx.fillStyle = i === 1 ? '#ffb3c1' : (isDeep && i === 2 ? '#ffd166' : '#e6f1ff');
+        ctx.font = isDeep ? '10.5px system-ui' : '11px system-ui';
+        ctx.fillText(steps[i], bx + 14, stepTop + i * stepGap);
       }
       // 图例：放在解说卡下方，避免被左下角战术核心面板遮挡
       ctx.globalAlpha = 0.95;
@@ -2017,22 +2502,6 @@ export class Game {
       ctx.fillText(`│ 蓝色：AI 已就位 x=${Math.round(aiX)}`, bx + 8, by + bh + 34);
       ctx.restore();
     }
-    // 狂热时刻：画面顶部脉动光带 + 球数提示
-    if (this.mode === 'frenzy' && this.time < this.feverUntil) {
-      ctx.save();
-      const pulse = 0.25 + 0.2 * Math.sin(this.time * 8);
-      ctx.globalAlpha = pulse;
-      const g2 = ctx.createLinearGradient(0, PHYSICS.WALL_TOP, 0, PHYSICS.WALL_TOP + 70);
-      g2.addColorStop(0, '#c9a3ff'); g2.addColorStop(1, 'rgba(201,163,255,0)');
-      ctx.fillStyle = g2; ctx.fillRect(0, PHYSICS.WALL_TOP, W, 70);
-      ctx.restore();
-    }
-
-    for (const br of this.bricks) br.draw(ctx);
-    for (const pu of this.powerups) pu.draw(ctx);
-    for (const ls of this.lasers) ls.draw(ctx);
-    this.paddle.draw(ctx, this.hasLaser);
-    for (const b of this.balls) b.draw(ctx);
 
     const stuck = this.balls.find(b => b.stuck);
     if (stuck && this.state === 'playing') this._drawAimGuide(ctx, stuck);
