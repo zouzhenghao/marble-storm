@@ -35,6 +35,7 @@ const game = new Game({
     hud: d => ui?.updateHud(d),
     rogueClear: d => rogue.onBattleClear(d),
     rogueDefeat: () => rogue.defeat(),
+    trialLock: on => assist?.lockTrial(on),
   },
 });
 rogue.game = game;

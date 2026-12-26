@@ -167,6 +167,8 @@ kbd{background:#26335a;border:1px solid #4a6099;border-bottom-width:2px;border-r
 .btn-fall:hover:not(:disabled){box-shadow:0 0 22px rgba(255,196,107,.62)}
 .btn-frenzy{background:linear-gradient(135deg,#c4246b,#ff7a3d);border-color:#ff9ec4;box-shadow:0 6px 24px rgba(230,60,130,.5);color:#fff}
 .btn-frenzy:hover:not(:disabled){box-shadow:0 0 26px rgba(255,120,180,.7)}
+.btn-trial{background:linear-gradient(135deg,#1d3f8a,#6b46c1);border-color:#7fd3ff;box-shadow:0 6px 24px rgba(90,140,255,.5);color:#fff}
+.btn-trial:hover:not(:disabled){box-shadow:0 0 26px rgba(127,211,255,.75)}
 .buff-curse{color:#ffb347;border-style:dashed}
 .buff-shield{color:#7fd3ff}
 

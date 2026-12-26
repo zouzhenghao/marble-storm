@@ -36,6 +36,10 @@ const DEFAULT = {
   // ── 弹幕狂潮（Frenzy）──
   frenzyBest: { bestWave: 0, bestScore: 0, runs: 0 },
   frenzyLeaderboard: [],     // [{name, score, wave, date}]
+
+  // ── 奇点试炼（AI 专属）──
+  trialBest: { bestWave: 0, bestScore: 0, wins: 0, runs: 0 },
+  trialLeaderboard: [],      // [{name, score, wave, date}]
 };
 
 function deepMerge(base, patch) {
@@ -58,11 +62,13 @@ const fresh = () => ({
   endlessBest: { ...DEFAULT.endlessBest },
   fallBest: { ...DEFAULT.fallBest },
   frenzyBest: { ...DEFAULT.frenzyBest },
+  trialBest: { ...DEFAULT.trialBest },
   leaderboard: [],
   rogueLeaderboard: [],
   endlessLeaderboard: [],
   fallLeaderboard: [],
   frenzyLeaderboard: [],
+  trialLeaderboard: [],
 });
 
 export class SaveManager {
@@ -81,12 +87,14 @@ export class SaveManager {
       merged.endlessBest = deepMerge(DEFAULT.endlessBest, parsed.endlessBest || {});
       merged.fallBest = deepMerge(DEFAULT.fallBest, parsed.fallBest || {});
       merged.frenzyBest = deepMerge(DEFAULT.frenzyBest, parsed.frenzyBest || {});
+      merged.trialBest = deepMerge(DEFAULT.trialBest, parsed.trialBest || {});
       merged.relicsSeen = { ...(parsed.relicsSeen || {}) };
       if (!Array.isArray(merged.leaderboard)) merged.leaderboard = [];
       if (!Array.isArray(merged.rogueLeaderboard)) merged.rogueLeaderboard = [];
       if (!Array.isArray(merged.endlessLeaderboard)) merged.endlessLeaderboard = [];
       if (!Array.isArray(merged.fallLeaderboard)) merged.fallLeaderboard = [];
       if (!Array.isArray(merged.frenzyLeaderboard)) merged.frenzyLeaderboard = [];
+      if (!Array.isArray(merged.trialLeaderboard)) merged.trialLeaderboard = [];
       return merged;
     } catch (e) {
       console.warn('存档读取失败，使用默认存档', e);
@@ -220,5 +228,17 @@ export class SaveManager {
     this.data.frenzyLeaderboard = this.data.frenzyLeaderboard.slice(0, 10);
     this.save();
     return this.data.frenzyLeaderboard.findIndex(e => e === entry);
+  }
+
+  addTrialResult(entry) {
+    const best = this.data.trialBest || (this.data.trialBest = {});
+    best.bestWave = Math.max(best.bestWave || 0, entry.wave || 0);
+    best.bestScore = Math.max(best.bestScore || 0, entry.score || 0);
+    if (!Array.isArray(this.data.trialLeaderboard)) this.data.trialLeaderboard = [];
+    this.data.trialLeaderboard.push(entry);
+    this.data.trialLeaderboard.sort((a, b) => (b.score - a.score) || ((b.wave || 0) - (a.wave || 0)));
+    this.data.trialLeaderboard = this.data.trialLeaderboard.slice(0, 10);
+    this.save();
+    return this.data.trialLeaderboard.findIndex(e => e === entry);
   }
 }

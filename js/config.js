@@ -103,8 +103,11 @@ export const ACHIEVEMENTS = [
   { id: 'fallSweep',   name: '清行大师', desc: '陨落防线单局整行清除 3 次', icon: '🧹' },
   { id: 'spiral',      name: '螺旋破局', desc: '通过经典第 11 关「双螺旋」', icon: '🌀' },
   { id: 'frenzy10',    name: '狂潮之子', desc: '在弹幕狂潮中抵达第 10 波', icon: '🔥' },
-  { id: 'fever',       name: '弹幕风暴', desc: '在弹幕狂潮中触发一次狂热时刻', icon: '🌪' },
+  { id: 'fever',       name: '狂热时刻', desc: '在弹幕狂潮中触发一次狂热时刻', icon: '🌪' },
   { id: 'frenzyFull',  name: '满弹天幕', desc: '在弹幕狂潮中让场上同时达到 15 颗弹珠', icon: '🌠' },
+  { id: 'trialPass',   name: '奇点突破', desc: '由战术核心通过奇点试炼全部 5 波', icon: '🤖' },
+  { id: 'trialAce',    name: '零误差推演', desc: '不掉一命通过奇点试炼', icon: '🧠' },
+  { id: 'timeFold',    name: '时间褶皱', desc: '奇点试炼单局触发 3 次「奇点慢放」救场', icon: '⏱' },
 ];
 
 /**
@@ -346,6 +349,48 @@ export const FRENZY = {
     { minTier: 4, rows: ['HHHTTTHH', 'NNP..PNN', 'B.TT.T.B', '.NNGGNN.'] },
     { minTier: 5, rows: ['HHHHHHHH', 'NN.PP.NN', 'B.T..T.B', '.NGGGGN.', '..TNNT..'] },
   ],
+};
+
+/* =========================================================================
+ * 奇点试炼（AI 专属模式）数据表
+ * 设计约束：以人类反应极限（~220ms）与单挡板注意力上限为标尺，
+ * 让逐帧弹道推演 + 多球协同 + 深度威胁优先成为唯一可行解。
+ * ========================================================================= */
+export const TRIAL = {
+  GOAL_WAVES: 5,         // 守住 5 波即「奇点突破」
+  WAVE_SECONDS: 26,      // 每波存活 26 秒（总约 130 秒）
+  START_LIVES: 3,
+  MAX_LIVES: 6,
+  LIMIT_Y: 662,
+  WARN_Y: 330,
+  TOP_Y: 96,
+  PADDLE_MUL: 0.58,      // 挡板缩至 58%：人类操作窗口极窄，AI 精确到位不受影响
+  BALL_SPEED_BASE: 980,  // 球速远超人类视觉追踪极限，AI 逐帧预测落点
+  BALL_SPEED_PER_SEC: 1.6,
+  BALL_SPEED_MAX: 1200,
+  SPEED_BASE: 24,        // 砖块下压起步速度
+  SPEED_PER_SEC: 0.18,
+  SPEED_MAX: 46,
+  SPAWN_BASE: 3.0,       // 新行间隔
+  SPAWN_PER_SEC: 0.025,
+  SPAWN_MIN: 1.6,
+  START_ROWS: 3,
+  MAX_ROWS_ON_FIELD: 7,
+  TIER_SECONDS: 30,
+  TIER_MAX: 5,
+  START_BALLS: 8,        // 开局即多球齐射
+  SPLIT_INTERVAL: 8,     // 定时强制分裂
+  SPLIT_MAX_BALLS: 15,
+  POWER_CHANCE: 0.28,    // 道具略高，但禁用缓降（无人类喘息手段）
+  WAVE_BONUS: w => 400 + w * 150,
+  STAR_EVERY: 2,
+  SCORE_MUL: 2,          // 高风险高回报：得分 ×2
+  // ── 奇点慢放：当 AI 需要抵达「人类反应极限不可达」的位置时自动放慢回放 ──
+  HUMAN_REACT: 0.22,        // 人类反应延迟（秒）
+  HUMAN_SPEED: 520,         // 人类挡板极限移动速度（px/s）
+  SLOWMO_SCALE: 0.5,        // 慢放时间系数（与球速缩放叠加，实际位移 0.25×）
+  SLOWMO_GAME_TIME: 0.72,   // 慢放持续的游戏时间（约 1.4 秒实时）
+  SLOWMO_COOLDOWN: 10,      // 两次慢放的最小间隔（游戏秒，防止刷屏；含慢放约 20 秒实时）
 };
 
 /* =========================================================================

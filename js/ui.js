@@ -47,6 +47,10 @@ export class UI {
       frenzyWave: () => this._frenzyWave(data),
       frenzyOver: () => this._frenzyOver(data),
       frenzyBoard: () => this._frenzyBoard(),
+      trialWave: () => this._trialWave(data),
+      trialOver: () => this._trialOver(data),
+      trialWin: () => this._trialWin(data),
+      trialBoard: () => this._trialBoard(),
       shop: () => this._shop(),
       achievements: () => this._achievements(),
       leaderboard: () => this._leaderboard(),
@@ -87,6 +91,9 @@ export class UI {
       case 'frenzy': case 'frenzyAgain': g.startFrenzy(); break;
       case 'frenzyNext': g.nextWave(); break;
       case 'frenzyBoard': this.show('frenzyBoard'); break;
+      case 'trial': case 'trialAgain': g.startTrial(); break;
+      case 'trialNext': g.nextWave(); break;
+      case 'trialBoard': this.show('trialBoard'); break;
       case 'levels': this.show('levelSelect'); break;
       case 'level': g.startLevel(Number(val), true); break;
       case 'tutorial': this.show('tutorial'); break;
@@ -148,6 +155,7 @@ export class UI {
     const endless = d.mode === 'endless';
     const fall = d.mode === 'fall';
     const frenzy = d.mode === 'frenzy';
+    const trial = d.mode === 'trial';
     set('hudScore', d.score.toLocaleString());
     set('hudBalls', '♥'.repeat(Math.max(0, d.lives)));
 
@@ -178,10 +186,12 @@ export class UI {
         }
       }
     } else {
-      set('hudLevel', frenzy ? `第 ${d.wave} 波 · 弹幕狂潮 · 档${d.tier}/5`
+      set('hudLevel', trial ? `🤖 第 ${d.wave}/${d.trialGoal} 波 · 奇点试炼 · 档${d.tier}/5`
+        : frenzy ? `第 ${d.wave} 波 · 弹幕狂潮 · 档${d.tier}/5`
         : endless ? `第 ${d.wave} 波 · 无尽挑战`
         : fall ? `第 ${d.wave} 波 · 陨落防线 ${d.fallRows} 行` : `${d.level} · ${d.levelName}`);
-      set('hudGoals', frenzy ? `●●● ${d.ballCount} 球${d.fever > 0 ? ' 🔥×2' : ''}` : `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
+      set('hudGoals', trial ? (d.slowmo > 0 ? `⏱ 奇点慢放 · ${d.ballCount} 球` : `🤖 AI 锁定 · ●●● ${d.ballCount} 球 ×2`)
+        : frenzy ? `●●● ${d.ballCount} 球${d.fever > 0 ? ' 🔥×2' : ''}` : `${d.brickTotal - d.bricksLeft}/${d.brickTotal}`);
       if (goldChip) goldChip.style.display = 'none';
       if (brickChip) brickChip.style.display = '';
       if (relicBox && this._relicKey !== '') { this._relicKey = ''; relicBox.innerHTML = ''; }
@@ -261,6 +271,7 @@ export class UI {
     const endlessBest = d.endlessBest || {};
     const fallBest = d.fallBest || {};
     const frenzyBest = d.frenzyBest || {};
+    const trialBest = d.trialBest || {};
     return `<div class="screen menu-screen">
       <div class="logo">
         <div class="logo-orbit"><span>●</span></div>
@@ -279,6 +290,7 @@ export class UI {
         <button class="btn btn-endless" data-act="endless">♾ 无尽挑战 <em>ENDLESS · 最高 ${endlessBest.bestWave || 0} 波</em></button>
         <button class="btn btn-fall" data-act="fall">☄ 陨落防线 <em>FALLING · 最高 ${fallBest.bestWave || 0} 波</em></button>
         <button class="btn btn-frenzy" data-act="frenzy">🔥 弹幕狂潮 <em>FRENZY · 多球爽局 · 最高 ${frenzyBest.bestWave || 0} 波</em></button>
+        <button class="btn btn-trial" data-act="trial">🤖 奇点试炼 <em>AI ONLY · 仅战术核心可通过 · 通关 ${trialBest.wins || 0} 次</em></button>
         <button class="btn" data-act="levels">🗺 关卡选择</button>
         <button class="btn" data-act="shop">✨ 技能升级 <em>${this.save.availableStars}★ 可用</em></button>
       </div>
@@ -323,6 +335,7 @@ export class UI {
         <div class="tut-card"><b>⑦ ♾ 无尽挑战</b><p>波次无限递进：每波砖阵更难、球速更快，每 5 波回复 1 命并奖励星星，每 <b>10 波一场首领战</b>。生命跨波保留，掉光即结算得分与波次，并写入独立的「无尽榜」。</p></div>
         <div class="tut-card"><b>⑧ ☄ 陨落防线</b><p>砖块从上方<b>持续下压</b>，每过几秒随机生成一行新砖。把它们全部打掉才能结束当前波次；只要任意砖块触到底部红线就<b>立即失败</b>，与剩余生命无关。每 3 波奖励星星，并有独立「防线榜」。</p></div>
         <div class="tut-card"><b>⑨ 🔥 弹幕狂潮</b><p>下坠 + 无尽的<b>多球爽局</b>：砖块持续下压且随时间<b>缓慢加速</b>（有上限），每存活 32 秒过一波，难度档最高封顶。每隔一段时间<b>自动分裂</b>、道具掉落率大幅提高；场上球数够多即触发<b>狂热时刻（得分 ×2）</b>。砖块触及失控线即失败，成绩写入独立「狂潮榜」。</p></div>
+        <div class="tut-card"><b>⑩ 🤖 奇点试炼 · AI 专属</b><p>球速 980+px/s、挡板缩至 58%、开局 8 球齐射、砖块持续下坠——<b>人类反应极限（220ms）根本来不及</b>。进入即由<b>战术核心强制锁定接管</b>，手操与关闭 AI 均被禁用。每当出现人类躲不掉的瞬间，会自动开启<b>⏱ 奇点慢放</b>并标出「人类可达范围 vs AI 实际落位」，让你看清 AI 如何完成人类做不到的事。守住全部 5 波即获「🧠 奇点突破」认证，成绩写入独立「奇点榜」。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
@@ -334,13 +347,15 @@ export class UI {
     const endless = g.mode === 'endless';
     const fall = g.mode === 'fall';
     const frenzy = g.mode === 'frenzy';
+    const trial = g.mode === 'trial';
     const stats = rogue
       ? `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>生命 <b>${g.lives}</b></span></div>
          ${this._statusStrip(this.rogue.status())}`
       : `<div class="pause-stat"><span>当前得分 <b>${g.score.toLocaleString()}</b></span><span>剩余生命 <b>${g.lives}</b></span></div>`;
     const subtitle = rogue
       ? `第 ${g.rogue.run?.floor || '?'} 层 · ${g.rogue.run?.nodeType === 'boss' ? '首领' : g.rogue.run?.nodeType === 'elite' ? '精英' : '战斗'}`
-      : endless ? `♾ 第 ${g.wave} 波 · 无尽挑战`
+      : trial ? `🤖 第 ${g.wave}/5 波 · 奇点试炼（AI 锁定接管 · ${g.balls.filter(b => b.alive).length} 球）`
+        : endless ? `♾ 第 ${g.wave} 波 · 无尽挑战`
         : fall ? `☄ 第 ${g.wave} 波 · 陨落防线（${g.fall?.spawned || 0}/${g.fall?.totalRows || 0} 行）`
         : frenzy ? `🔥 第 ${g.wave} 波 · 弹幕狂潮（${g.balls.filter(b => b.alive).length} 球 · 档 ${g.frenzy?.tier || 0}/5）`
           : `关卡 ${g.levelIndex + 1} · ${g.level.name}`;
@@ -348,7 +363,7 @@ export class UI {
       ${stats}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="resume">▶ 继续游戏</button>
-        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : frenzy ? '<button class="btn" data-act="frenzy">↻ 重新开始狂潮</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
+        ${rogue ? '' : endless ? '<button class="btn" data-act="endless">↻ 重新开始无尽</button>' : fall ? '<button class="btn" data-act="fall">↻ 重新开始防线</button>' : frenzy ? '<button class="btn" data-act="frenzy">↻ 重新开始狂潮</button>' : trial ? '<button class="btn" data-act="trial">↻ 重新开始奇点试炼</button>' : '<button class="btn" data-act="restart">↻ 重新开始本关</button>'}
         <button class="btn" data-act="settings">⚙ 设置</button>
         <button class="btn btn-danger" data-act="${rogue ? 'abandon' : 'menu'}">${rogue ? '🏳 放弃远征' : '⌂ 返回主菜单'}</button>
       </div>
@@ -523,6 +538,73 @@ export class UI {
       <div class="scroll-list">${items}</div>
       <button class="btn" data-act="endlessBoard">♾ 查看无尽榜</button>
       <button class="btn" data-act="fallBoard">☄ 查看防线榜</button>
+      <button class="btn" data-act="trialBoard">🤖 查看奇点榜</button>
+      <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
+    </div>`;
+  }
+
+  /* ---------------- 奇点试炼（AI 专属）界面 ---------------- */
+
+  _trialWave(d) {
+    return `<div class="screen modal-screen">${this._header('🤖 奇点推演继续', `第 ${d.wave}/${d.goal} 波通过 · 难度档 ${d.tier}/5 · 场上 ${d.balls} 球`)}
+      <div class="result-grid">
+        <div><small>当前得分</small><b>${d.score.toLocaleString()}</b></div>
+        <div><small>过波奖励</small><b>+${d.bonus.toLocaleString()}</b></div>
+        <div><small>剩余生命</small><b>♥ ${d.lives}</b></div>
+        <div><small>最高连击</small><b>${d.maxCombo}</b></div>
+        <div><small>本局分裂</small><b>●●● ${d.splits}</b></div>
+        <div><small>慢放救场</small><b>⏱ ${d.slowmos || 0} 次</b></div>
+      </div>
+      ${d.stars ? `<p class="rank-note">🌟 额外获得 ${d.stars} 颗星星</p>` : ''}
+      <p class="hint">下一波：球速与下压继续爬升 · 战术核心持续锁定接管，遇到人类躲不掉的瞬间将自动慢放</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="trialNext">下一波 ▶</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _trialOver(d) {
+    const best = this.save.data.trialBest || {};
+    return `<div class="screen modal-screen">${this._header('🤖 推演中断', `第 ${d.wave}/${d.goal} 波 · 砖块触及奇点失控线 · 历史最高 ${best.bestWave || 0} 波`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <p class="rank-note">⏱ 慢放救场 ${d.slowmos || 0} 次 · 分裂 ${d.splits || 0} 次 · 掉命 ${d.lost || 0} 次</p>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 进入奇点榜第 ${d.rank + 1} 名！</p>` : ''}
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="trialAgain">↻ 重新挑战奇点</button>
+        <button class="btn" data-act="trialBoard">📊 奇点榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _trialWin(d) {
+    const best = this.save.data.trialBest || {};
+    return `<div class="screen modal-screen">${this._header('🧠 奇点突破 · AI 认证', `守住全部 ${d.wave} 波 · 仅战术核心可通过的极限推演`)}
+      <div class="result-big"><small>最终得分</small><b>${d.score.toLocaleString()}</b></div>
+      <p class="rank-note">⏱ 慢放救场 ${d.slowmos || 0} 次 · 分裂 ${d.splits || 0} 次 · 掉命 ${d.lost} 次${d.ace ? ' · 🧠 零误差推演' : ''}</p>
+      ${d.rank >= 0 && d.rank < 10 ? `<p class="rank-note">🏅 奇点榜第 ${d.rank + 1} 名！</p>` : ''}
+      <p class="hint">已完成 ${best.wins || 1} 次奇点认证 · 人类反应极限 220ms 无法抵达的瞬间，已由战术核心逐一化解</p>
+      <div class="btn-col">
+        <button class="btn btn-primary" data-act="trialAgain">↻ 再跑一次推演</button>
+        <button class="btn" data-act="trialBoard">📊 奇点榜</button>
+        <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>
+      </div>
+    </div>`;
+  }
+
+  _trialBoard() {
+    const best = this.save.data.trialBest || {};
+    const list = this.save.data.trialLeaderboard || [];
+    const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
+      <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
+      <span class="lb-name">${e.name}</span>
+      <span class="lb-level">第 ${e.wave} 波</span>
+      <span class="lb-score">${e.score.toLocaleString()}</span>
+    </div>`).join('') : '<p class="empty">暂无记录，进入「奇点试炼」看 AI 完成人类做不到的事吧！</p>';
+    return `<div class="screen">${this._header('🤖 奇点榜', `通关 ${best.wins || 0} 次 · 最高 ${(best.bestScore || 0).toLocaleString()} 分 · 仅战术核心认证`)}
+      <div class="scroll-list">${items}</div>
+      <button class="btn" data-act="frenzyBoard">🔥 查看狂潮榜</button>
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
   }
