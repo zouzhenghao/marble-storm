@@ -183,6 +183,9 @@ export class AssistManager {
     this.strategy = cfg.aiStrategy || 'smart';
     this.depth = clamp(Number(cfg.aiDepth) || 1, 1, 3);
     this.showTrail = cfg.trail !== 'off';
+    // 自定义轨迹选项与全局显示自定义保持双向一致，避免按钮文案与实际绘制不符
+    if (this.save) this.save.setDisplay('trail', this.showTrail);
+    this.ui?._renderDisplayPanel?.();
     this.launchSamples = 37; this.bounceSamples = 33;
     this._sig = ''; this.plan = null; this.launchPlan = null;
   }
@@ -192,11 +195,15 @@ export class AssistManager {
     this.lockedMode = on ? mode : null;
     this.trialLocked = !!on;
     if (on) {
-      this._savedTrialCfg = {
-        strategy: this.strategy, depth: this.depth, showTrail: this.showTrail,
-        autoLaunch: this.autoLaunch, autoFlow: this.autoFlow, autoLaser: this.autoLaser, god: this.god,
-        omni: this.omni, launchSamples: this.launchSamples, bounceSamples: this.bounceSamples,
-      };
+      // 只保存首次进入锁定前的玩家原设置：暂停重开同一模式不会覆盖快照，
+      // 否则退出后玩家策略/无敌/轨迹会被锁定态永久污染
+      if (!this._savedTrialCfg) {
+        this._savedTrialCfg = {
+          strategy: this.strategy, depth: this.depth, showTrail: this.showTrail,
+          autoLaunch: this.autoLaunch, autoFlow: this.autoFlow, autoLaser: this.autoLaser, god: this.god,
+          omni: this.omni, launchSamples: this.launchSamples, bounceSamples: this.bounceSamples,
+        };
+      }
       if (!this.unlocked) {
         this.unlocked = true;
         this.panelOpen = true;
@@ -227,6 +234,9 @@ export class AssistManager {
         Object.assign(this, this._savedTrialCfg);
         this._savedTrialCfg = null;
       }
+      // 显示自定义以玩家全局设置为准，锁定期间用 T / 面板切换的轨迹不会在退出时被回滚
+      if (this.save?.data?.display) this.showTrail = this.save.data.display.trail !== false;
+      this.ui?._renderDisplayPanel?.();
       this._sig = ''; this.plan = null; this.launchPlan = null;
     }
     if (this.hint) this.hint.title = this._hintTitle();

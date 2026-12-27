@@ -6,6 +6,7 @@ import {
 import { clamp } from './utils.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const stars = n => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n));
 const DISPLAY_LABELS = {
   trail: '弹道轨迹', ghost: '幽灵挡板', summary: '推演摘要',
@@ -55,6 +56,11 @@ export class UI {
     const d = this.save.data.display;
     if (this.assist) this.assist.showTrail = d.trail;
     if (this.game.custom && this.game.custom.cfg) this.game.custom.cfg.trail = d.trail ? 'on' : 'off';
+    // 局内切换轨迹后同步自定义配置，返回实验室时摘要与选项保持一致
+    if (key === 'trail') {
+      const cfg = { ...this.save.data.customConfig, trail: d.trail ? 'on' : 'off' };
+      this.save.saveCustomConfig(cfg);
+    }
     this._renderDisplayPanel();
     this.toast(`${DISPLAY_LABELS[key] || '显示项'}：${d[key] ? '已显示' : '已隐藏'}`, '#8fd3ff', 1200);
   }
@@ -65,7 +71,7 @@ export class UI {
     const btn = $('#btnDisplay'), panel = $('#displayPanel');
     if (!btn || !panel) return;
     const d = this.save.data.display;
-    btn.style.display = (this.current === 'playing' && (this.assist?.unlocked || ['trial', 'deep', 'custom'].includes(this.game.mode))) ? '' : 'none';
+    btn.style.display = this.current === 'playing' ? '' : 'none';
     btn.classList.toggle('off', !d.trail);
     const btnTxt = d.trail ? '◈ 显示' : '◈ 隐藏轨迹';
     if (btn.textContent !== btnTxt) btn.textContent = btnTxt;
@@ -188,12 +194,7 @@ export class UI {
         break;
       }
       case 'customStart': g.startCustom(this.save.data.customConfig); break;
-      case 'customDemo': {
-        const cfg = this.save.data.customConfig;
-        g.startCustom(cfg);
-        this.game.on.customLock?.(true, cfg);
-        break;
-      }
+      case 'customDemo': g.startCustom(this.save.data.customConfig, true); break;
       case 'customNext': g.nextWave(); break;
       case 'levels': this.show('levelSelect'); break;
       case 'level': g.startLevel(Number(val), true); break;
@@ -203,6 +204,7 @@ export class UI {
       case 'leaderboard': this.show('leaderboard'); break;
       case 'settings': this.show('settings'); break;
       case 'menu': g.toMenu(); break;
+      case 'backToPause': this.show('paused'); break;
       case 'resume': g.togglePause(); break;
       case 'retry': g.retryLevel(); break;
       case 'restart': g.startLevel(g.levelIndex, true); break;
@@ -553,7 +555,7 @@ export class UI {
     const list = this.save.data.endlessLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.wave} 波</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，去无尽挑战创造第一名吧！</p>';
@@ -599,7 +601,7 @@ export class UI {
     const list = this.save.data.fallLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.wave} 波</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，去陨落防线守住第一条底线吧！</p>';
@@ -647,7 +649,7 @@ export class UI {
     const list = this.save.data.frenzyLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.wave} 波</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，去弹幕狂潮开启一场多球爽局吧！</p>';
@@ -715,7 +717,7 @@ export class UI {
     const list = this.save.data.trialLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.wave} 波</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，进入「奇点试炼」看 AI 完成人类做不到的事吧！</p>';
@@ -780,7 +782,7 @@ export class UI {
     const list = this.save.data.deepLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.wave} 波</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，进入「极限深算」看 AI 反复计算吧！</p>';
@@ -897,7 +899,7 @@ export class UI {
     const list = this.save.data.leaderboard;
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}</span>
+      <span class="lb-name">${esc(e.name)}</span>
       <span class="lb-level">第 ${e.level} 关</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无记录，快去创造第一名吧！</p>';
@@ -918,9 +920,12 @@ export class UI {
         ${toggle('toggleSound', s.sound, '游戏音效', '🔊')}
         ${toggle('toggleMusic', s.music, '背景音乐', '🎵')}
         ${toggle('toggleShake', s.shake, '屏幕震动', '📳')}
-        <div class="name-row"><span>玩家昵称</span><div><input id="nameInput" maxlength="12" value="${this.save.data.playerName}"><button class="btn btn-sm" data-act="setName">保存</button></div></div>
+        <div class="name-row"><span>玩家昵称</span><div><input id="nameInput" maxlength="12" value="${esc(this.save.data.playerName)}"><button class="btn btn-sm" data-act="setName">保存</button></div></div>
       </div>
       <button class="btn btn-danger btn-sm" data-act="reset">🗑 清空存档</button>
+      ${this.game.state === 'paused'
+        ? '<button class="btn btn-primary" data-act="backToPause">← 返回暂停 / 继续游戏</button>'
+        : ''}
       <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
     </div>`;
   }
@@ -1141,7 +1146,7 @@ export class UI {
     const list = this.save.data.rogueLeaderboard || [];
     const items = list.length ? list.map((e, i) => `<div class="lb-item ${i < 3 ? 'top' : ''}">
       <span class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</span>
-      <span class="lb-name">${e.name}${e.victory ? ' 👑' : ''}</span>
+      <span class="lb-name">${esc(e.name)}${e.victory ? ' 👑' : ''}</span>
       <span class="lb-level">第 ${e.floor} 层</span>
       <span class="lb-score">${e.score.toLocaleString()}</span>
     </div>`).join('') : '<p class="empty">暂无远征记录，快去开启第一次远征吧！</p>';

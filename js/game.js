@@ -96,9 +96,26 @@ export class Game {
     this.boss = null;
   }
 
+  /** 进入任何新对局前先还原 AI 锁定快照，避免跨模式/重开污染玩家设置 */
+  _clearRunLocks() {
+    this.on.trialLock?.(false);
+    this.on.deepLock?.(false);
+    this.on.customLock?.(false);
+  }
+
+  /** 清理慢放/狂热瞬态，避免从 AI 专属模式退出后解说卡或时间缩放残留到下一局 */
+  _clearTransient() {
+    this.trialSlow = null;
+    this.slowUntil = 0;
+    this.feverUntil = 0;
+    this.feverCdUntil = 0;
+  }
+
   /* ---------------- 经典模式流程 ---------------- */
 
   startLevel(index, resetScore = false) {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'classic';
     this.relic = null;
     this.actIndex = 0;
@@ -142,6 +159,8 @@ export class Game {
   /* ---------------- 无尽挑战流程 ---------------- */
 
   startEndless() {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'endless';
     this.relic = null;
     this.wave = 0;
@@ -213,6 +232,8 @@ export class Game {
   /* ---------------- 弹幕狂潮流程（下坠 + 无尽 + 多球） ---------------- */
 
   startFrenzy() {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'frenzy';
     this.relic = null;
     this.wave = 1;   // 从第一波开始（与无尽/防线一致，避免结算显示“第 0 波”）
@@ -479,7 +500,9 @@ export class Game {
 
   /* ---------------- 自定义实验室（Custom Lab） ---------------- */
 
-  startCustom(cfg) {
+  startCustom(cfg, demo = false) {
+    this._clearRunLocks();
+    this._clearTransient();
     const c = { ...CUSTOM_DEFAULT, ...(cfg || {}) };
     this.mode = 'custom';
     this.relic = null;
@@ -489,9 +512,9 @@ export class Game {
     this.lives = Math.min(9, 4 + this.extraLives);
     this.save.saveCustomConfig(c);
     this._resetBattleCounters();
-    const px = (this.paddle && this.paddle.x) || 240;
+    // 固定居中开局，避免沿用上一局挡板位置造成结果不可复现
     this.paddle = new Paddle();
-    this.paddle.x = clamp(px, PHYSICS.PADDLE_W * this.paddleMul / 2 + PHYSICS.WALL_LEFT, PHYSICS.WALL_RIGHT - PHYSICS.PADDLE_W * this.paddleMul / 2 - 0.1);
+    this.paddle.x = VIEW.W / 2;
     this.paddle.setWidth(PHYSICS.PADDLE_W * this.paddleMul);
     this.paddle.targetX = this.paddle.x;
     this.balls = []; this.powerups = []; this.lasers = []; this.bricks = [];
@@ -513,6 +536,8 @@ export class Game {
     this.level = { name: `自定义实验室 · 第 ${this.wave} 波`, tip: null };
     this.state = 'playing';
     this.audio.init(); this.audio.resume(); this.audio.startMusic();
+    // 演示模式先锁定并保存玩家原配置，再应用本次自定义参数，退出后才会完整还原
+    if (demo) this.on.customLock?.(true, c);
     if (this.on.customApply) this.on.customApply(c);
     this.on.screen?.('playing');
     this.on.toast?.(`⚙ 自定义生效 · ${cap} 球 · 球速 ${Math.round(this.ballSpeed)} · 道具${c.power} · 下坠${c.fall} · 轨迹${c.trail === 'on' ? '开' : '关'}`, '#7fd3ff', 2800);
@@ -623,6 +648,8 @@ export class Game {
   /* ---------------- 奇点试炼流程（AI 专属：仅战术核心可通过） ---------------- */
 
   startTrial() {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'trial';
     this.relic = null;
     this.wave = 1;
@@ -857,6 +884,8 @@ export class Game {
   }
 
   startDeep() {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'deep';
     this.relic = null;
     this.wave = 1;
@@ -1076,6 +1105,8 @@ export class Game {
   /* ---------------- 陨落防线流程 ---------------- */
 
   startFall() {
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'fall';
     this.relic = null;
     this.wave = 0;
@@ -1233,9 +1264,8 @@ export class Game {
     else if (this.state === 'paused') { this.state = 'playing'; this.on.screen?.('playing'); }
   }
   toMenu() {
-    this.on.trialLock?.(false);
-    this.on.deepLock?.(false);
-    this.on.customLock?.(false);
+    this._clearRunLocks();
+    this._clearTransient();
     this.state = 'menu'; this.audio.stopMusic(); this.on.screen?.('menu');
   }
 
@@ -1244,6 +1274,8 @@ export class Game {
   startRogueBattle() {
     const run = this.rogue && this.rogue.run;
     if (!run) return;
+    this._clearRunLocks();
+    this._clearTransient();
     this.mode = 'rogue';
     this.relic = this.rogue.buildCombatMods();
     this._resetBattleCounters();
@@ -1986,7 +2018,7 @@ export class Game {
   }
 
   _rogueHeal(n) {
-    const run = this.rogue && this.rogue.run;
+    const run = this.mode === 'rogue' && this.rogue && this.rogue.run;
     if (run) {
       const cap = Math.max(1, run.maxLives || 9);
       run.lives = Math.min(cap, run.lives + n);
