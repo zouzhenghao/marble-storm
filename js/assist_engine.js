@@ -24,10 +24,10 @@ const DISC = 0.72; // 前瞻折扣：越远的收益权重越低
 
 /** 各策略的评估权重 */
 export const STRATEGIES = {
-  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500, threat: 240, deepThreat: 1100, gapPass: 900 },
-  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000, threat: 340, deepThreat: 1500, gapPass: 1400 },
-  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000, threat: 170, deepThreat: 950, gapPass: 800 },
-  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200, threat: 210, deepThreat: 1150, gapPass: 1000 },
+  smart: { score: 1.0, kill: 130, gold: 3.0, boss: 55, combo: 10, powerup: 55, clear: 1e6, bossKill: 2500, threat: 240, deepThreat: 1100, gapPass: 900, urgentHit: 260 },
+  clear: { score: 0.35, kill: 420, gold: 1.2, boss: 140, combo: 3, powerup: 45, clear: 1e6, bossKill: 3000, threat: 340, deepThreat: 1500, gapPass: 1400, urgentHit: 380 },
+  score: { score: 2.4, kill: 25, gold: 1.0, boss: 20, combo: 26, powerup: 40, clear: 1e6, bossKill: 2000, threat: 170, deepThreat: 950, gapPass: 800, urgentHit: 200 },
+  combo: { score: 0.7, kill: 110, gold: 1.0, boss: 30, combo: 85, powerup: 55, clear: 1e6, bossKill: 2200, threat: 210, deepThreat: 1150, gapPass: 1000, urgentHit: 240 },
 };
 /** 候选粗筛步长：比最终方案（1/240）粗 1.6 倍，碰撞检测仍有 4px 以上余量 */
 const ROUGH_STEP = 1 / 150;
@@ -183,7 +183,7 @@ export function simShot(state, start, opts = {}) {
     bricks, end: 'timeout', landing: null, time: 0,
     kills: 0, killW: 0, hits: 0, score: 0, gold: 0,
     bossDmg: 0, bossKilled: false, cleared: false, explosions: 0,
-    threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, failed: false,
+    threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, urgentHits: 0, failed: false,
     comboMax: ball.combo,
     path: record ? [{ x: ball.x, y: ball.y }] : null,
     marks: record ? [] : null,
@@ -245,7 +245,10 @@ export function simShot(state, start, opts = {}) {
       const danger = clamp((br.y + br.h / 2 - s.warnY) / Math.max(1, s.limitY - s.warnY), 0, 1);
       // 头号目标（当前最低可击破砖）额外加权，确保 AI 先打最下面那块。
       const isPriority = br.id === priorityId ? 1 : 0;
-      res.threatW += 0.6 + depth * 4.5 + danger * danger * 5 + isPriority * 3;
+      // 防线紧急系数：最低砖距失控线 170px 内逐级放大清底权重，避免边缘残砖一路下压触线
+      const fallUrgency = state.fall
+        ? 1 + 4 * clamp(1 - (state.fall.limitY - br.y - br.h / 2) / 170, 0, 1) : 1;
+      res.threatW += (0.6 + depth * 4.5 + danger * danger * 5 + isPriority * 3) * fallUrgency;
       if (state.deep) {
         // 极限深算：失控线更近、单球火力有限，底部威胁需三次方放大，绝不允许拖到触线
         res.deepThreatW += (0.8 + depth * 7 + danger * danger * danger * 24 + isPriority * 6) * urgency;
@@ -353,6 +356,16 @@ export function simShot(state, start, opts = {}) {
       const normal = collideBrick(ball, br);
       if (normal) {
         cool.set(br.id, ball.age);
+        // AEGIS 防线：底部带（尤其最低优先砖）的「多击砖持续打击」也计清底收益，
+        // 避免 AI 因一次性击杀奖励而放任 tough/hard 砖一路下压
+        if (state.fall && br.alive) {
+          const fd = state.fall;
+          const dep = clamp((br.y + br.h / 2 - fd.topY) / Math.max(1, fd.limitY - fd.topY), 0, 1);
+          if (dep > 0.35 || br.id === priorityId) {
+            const near = clamp(1 - (fd.limitY - br.y - br.h / 2) / 170, 0, 1);
+            res.urgentHits += (0.4 + dep * 2.4 + near * 4) * (br.id === priorityId ? 1.5 : 1);
+          }
+        }
         hitBrick(br, ball);
         if (pass) { ball.vx = preVx; ball.vy = preVy; }
         // 与真实战斗一致的漏斗钢墙导流（仅从上方撞击钢墙顶面时生效）
@@ -389,6 +402,7 @@ function shotValue(res, strat) {
     + res.bossDmg * strat.boss + res.comboMax * strat.combo;
   if (res.threatW) v += res.threatW * (strat.threat || 200); // 下压模式：越靠下（尤其最低块）越优先清
   if (res.deepThreatW) v += res.deepThreatW * (strat.deepThreat || 1200); // 极限深算：底部威胁三次方放大
+  if (res.urgentHits) v += res.urgentHits * (strat.urgentHit || 300);      // 防线：持续打击最低优先砖（含多击砖）
   if (res.gapPasses) v += res.gapPasses * (strat.gapPass || 900);          // 穿过唯一突破缝的弹道奖励
   if (res.bossKilled) v += strat.bossKill;
   if (res.cleared) v += strat.clear;
@@ -408,7 +422,7 @@ function powerupBonus(state, paddleX, strat) {
 }
 
 function combine(list) {
-  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, failed: false };
+  const o = { kills: 0, score: 0, gold: 0, bossDmg: 0, bossKilled: false, cleared: false, comboMax: 0, hits: 0, threatW: 0, threatKills: 0, deepThreatW: 0, gapPasses: 0, urgentHits: 0, failed: false };
   for (const r of list) {
     if (!r) continue;
     o.kills += r.kills; o.score += r.score; o.gold += r.gold;
@@ -416,6 +430,7 @@ function combine(list) {
     o.threatW += r.threatW || 0;
     o.deepThreatW += r.deepThreatW || 0;
     o.gapPasses += r.gapPasses || 0;
+    o.urgentHits += r.urgentHits || 0;
     o.threatKills += r.threatKills || 0; o.failed = o.failed || !!r.failed;
     o.bossKilled = o.bossKilled || r.bossKilled;
     o.cleared = o.cleared || r.cleared;
@@ -662,7 +677,8 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
   const samples = opts.launchSamples || 37;
   const record = opts.record !== false;
 
-  const evalPx = (px, doRecord, doDepth, exact = false) => {
+  const angles = opts.edgeSweep ? [launchAngle - 0.3, launchAngle, launchAngle + 0.3] : [launchAngle];
+  const evalPx = (px, angle, doRecord, doDepth, exact = false) => {
     let bricks = state.bricks.map(b => ({ ...b }));
     const flights = [];
     let value = 0, cleared = false;
@@ -673,10 +689,10 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
       const off = k - (n - 1) / 2;
       const bx = px + off * (r * 2 + 6);
       const by = state.paddleY - state.paddleH / 2 - r - 2;
-      const angle = launchAngle + off * 0.2;
+      const a = angle + off * 0.2;
       const start = {
         x: bx, y: by,
-        vx: Math.sin(angle) * state.speed, vy: -Math.cos(angle) * state.speed,
+        vx: Math.sin(a) * state.speed, vy: -Math.cos(a) * state.speed,
         r, type: b.type || 'normal', combo: 0,
       };
       const res = simShot(state, start, { bricks, record: doRecord, maxTime: 20, step });
@@ -692,14 +708,16 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
         { ...opts, ballType: stuck[0].type || 'normal' }, doDepth - 1, doRecord, true);
       if (bounce) total += bounce.total * DISC;
     }
-    return { paddleX: px, flights, bounce, baseValue: value, value: total, cleared };
+    return { paddleX: px, angle, flights, bounce, baseValue: value, value: total, cleared };
   };
 
   // 第一轮：粗筛全部发射位（当前杆收益）
   const cands = [];
-  for (let i = 0; i < samples; i++) {
-    const px = padMin + (padMax - padMin) * (i / (samples - 1));
-    cands.push(evalPx(px, false, 1));
+  for (const angle of angles) {
+    for (let i = 0; i < samples; i++) {
+      const px = padMin + (padMax - padMin) * (i / (samples - 1));
+      cands.push(evalPx(px, angle, false, 1));
+    }
   }
   cands.sort((a, b) => b.baseValue - a.baseValue);
 
@@ -709,7 +727,7 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
     const topN = Math.min(8, cands.length);
     for (let k = 0; k < topN; k++) {
       const c = cands[k];
-      const ev = evalPx(c.paddleX, false, 1, true);
+      const ev = evalPx(c.paddleX, c.angle, false, 1, true);
       c.flights = ev.flights; c.baseValue = ev.baseValue; c.value = ev.value; c.cleared = ev.cleared;
       refined++;
     }
@@ -723,13 +741,13 @@ export function planLaunch(state, stuck, launchAngle, opts = {}) {
     let bestTotal = -Infinity;
     for (let k = 0; k < Math.min(beam, cands.length); k++) {
       const c = cands[k];
-      const ev = evalPx(c.paddleX, false, depth, true);
+      const ev = evalPx(c.paddleX, c.angle, false, depth, true);
       c.flights = ev.flights; c.bounce = ev.bounce; c.value = ev.value; c.cleared = ev.cleared;
       if (ev.value > bestTotal) { bestTotal = ev.value; chosen = c; }
     }
   }
   // 第三轮：按需重算一次带轨迹记录的最终方案
-  const finalC = record ? evalPx(chosen.paddleX, true, depth, true) : chosen;
+  const finalC = record ? evalPx(chosen.paddleX, chosen.angle, true, depth, true) : chosen;
 
   const chain = chainOf(finalC.bounce);
   const plan = {

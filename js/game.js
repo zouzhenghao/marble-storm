@@ -1082,7 +1082,7 @@ export class Game {
     this.level = { name: `陨落防线 · 第 ${this.wave} 波`, tip: null };
     const speed = Math.min(FALL.SPEED_MAX, FALL.SPEED_BASE + (this.wave - 1) * FALL.SPEED_STEP);
     const spawnEvery = Math.max(FALL.SPAWN_MIN, FALL.SPAWN_BASE - (this.wave - 1) * FALL.SPAWN_STEP);
-    const totalRows = FALL.ROWS_BASE + this.wave - 1;
+    const totalRows = Math.min(5, FALL.ROWS_BASE + this.wave - 1);
     this.fall = { speed, spawnEvery, spawned: 0, totalRows, timer: spawnEvery, sweeps: 0, rowCounts: {}, builder: new FallBuilder({ wave: this.wave }) };
     this._fallWarned = false;
     this.brickTotal = 0; this.bricksLeft = 0;
@@ -1090,7 +1090,7 @@ export class Game {
     for (let i = 0; i < Math.min(FALL.START_ROWS, totalRows); i++) this._fallSpawnRow(110 - i * 34);
 
     this.livesPerLevel = Math.max(1, this.lives);
-    this.ballSpeed = PHYSICS.BALL_SPEED + 40 + Math.min(90, (this.wave - 1) * 6);
+    this.ballSpeed = PHYSICS.BALL_SPEED + 90 + Math.min(90, (this.wave - 1) * 6);
     this.levelScore = 0; this.maxCombo = 0; this.lostThisLevel = 0;
     this.expandUntil = this.laserUntil = this.doubleUntil = this.slowUntil = this.brakeUntil = 0;
     this.nextBallType = 'normal';

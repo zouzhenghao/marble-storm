@@ -285,11 +285,11 @@ export const FALL = {
   WARN_Y: 330,           // 战术核心的威胁加速线（进入后权重二次放大）
   TOP_Y: 96,             // 砖阵顶部参考线：AI 威胁深度归一化起点（越靠下越优先清）
   SPEED_BASE: 9,         // 第一波下压速度 px/s（前几波留出清场时间）
-  SPEED_STEP: 1.6,
-  SPEED_MAX: 36,
+  SPEED_STEP: 0.8,
+  SPEED_MAX: 18,
   SPAWN_BASE: 9.0,       // 新行生成间隔（秒）
-  SPAWN_STEP: 0.35,
-  SPAWN_MIN: 4.5,
+  SPAWN_STEP: 0.25,
+  SPAWN_MIN: 6.5,
   ROWS_BASE: 3,          // 每波生成的行数（随波次 +1）
   START_ROWS: 2,
   WAVE_BONUS: w => 300 + w * 100,

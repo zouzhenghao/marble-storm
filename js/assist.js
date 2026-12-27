@@ -52,6 +52,7 @@ export class AssistManager {
     this.targetX = null;
     this.puTarget = null;     // 正在顺路去接的道具 { x, t, type, id }
     this._tLandRemain = null; this._tLandAt = 0; // 挡板收敛用的剩余到达时间
+    this._critical = false; // AEGIS 防败：临界清底状态
     this._zeroKillStreak = 0; this._lastOffset = null; // 空杆反重复：避免同一偏移无限循环
     this._pvx = 0;            // 平滑挡板的当前速度
     this._ghostX = null;      // 幽灵挡板平滑位置
@@ -216,6 +217,7 @@ export class AssistManager {
       this._dwell = 0; this._pvx = 0; this._ghostX = null;
       // 清空上一局残留的收敛/过场状态，保证新一局开局完全可复现
       this._tLandRemain = null; this._tLandAt = 0;
+      this._critical = false;
       this._zeroKillStreak = 0; this._lastOffset = null;
       this._flowCur = null; this._flowT = 0; this._flowStage = -1;
       this._prevState = '';
@@ -233,7 +235,7 @@ export class AssistManager {
   }
 
   lockTrial(on) { this._lockCore(on, 'trial', '🤖 奇点协议：战术核心锁定接管 · 手操与作弊开关已禁用'); }
-  lockDeep(on) { this._lockCore(on, 'deep', '🧮 极限深算：OMNI 引擎 · 3 杆前瞻 + 181 发射位 × 97 反弹角反复推演 · 超慢放解说启动'); }
+  lockDeep(on) { this._lockCore(on, 'deep', '🧮 极限深算：OMNI + AEGIS 防败引擎 · 3 杆前瞻 + 181 发射位 × 97 反弹角反复推演 · 超慢放解说启动'); }
   lockCustom(on, cfg) {
     this._lockCore(on, 'custom', '🤖 自定义演示：战术核心接管中',
       on ? { strategy: cfg?.aiStrategy, depth: cfg?.aiDepth, trail: cfg?.trail } : {});
@@ -460,7 +462,7 @@ export class AssistManager {
     const lockTitle = this.lockedMode === 'deep' ? '极限深算' : (this.lockedMode === 'custom' ? 'AI 演示' : '奇点协议');
     const lockDesc = this.lockedMode === 'deep'
       ? `🧮 OMNI 最强引擎 · ${DEEP.AI_DEPTH} 杆前瞻 · ${DEEP.AI_LAUNCH_SAMPLES} 发射位 · ${DEEP.AI_BOUNCE_SAMPLES} 反弹角 · 1/240s 精算`
-      : '🤖 OMNI 最强引擎锁定接管 · 子步精算 · 禁止手操与作弊';
+      : '🤖 OMNI + AEGIS 防败引擎锁定接管 · 子步精算 · 禁止手操与作弊';
     const disp = this.save?.data?.display || {};
     const db = k => `<button class="as-b ${disp[k] ? 'on' : ''}" data-as="display" data-val="${k}">${{ trail: '轨迹', ghost: '幽灵', summary: '摘要', redline: '红线', commentary: '解说', engine: '算力' }[k]}</button>`;
     p.innerHTML = `
@@ -556,9 +558,12 @@ export class AssistManager {
       p.x = tx; this._pvx = 0;
     } else {
       const tl = clamp(timeLeft, 0.06, 0.9);
-      const rate = 6.0 / tl;                       // 约在 tl 内收敛到 0.5% 残差；比上一版更快到位
-      const desiredV = clamp(dist * rate, -4200, 4200);
-      const accel = 19000;                         // 加速度上限：快，但仍有加减速过程，不瞬移
+      // AEGIS 防败：临近接球或临界清底时提高可达速度，确保物理上必定赶到落点
+      const emergency = this._critical || tl < 0.35;
+      const rate = (emergency ? 8.0 : 6.0) / tl;   // 约在 tl 内收敛到 0.5% 残差
+      const vMax = emergency ? 5400 : 4200;
+      const desiredV = clamp(dist * rate, -vMax, vMax);
+      const accel = emergency ? 26000 : 19000;     // 加速度上限：快，但仍有加减速过程，不瞬移
       this._pvx += clamp(desiredV - this._pvx, -accel * dt, accel * dt);
       let nx = p.x + this._pvx * dt;
       // 只在本帧真的越过目标时贴到目标（此时越界量很小）；p.x - tx 与 nx - tx 异号即越过
@@ -611,11 +616,24 @@ export class AssistManager {
       if (!br.alive || br.steel || br.isBoss || br.guard) continue;
       if (br.y + br.h / 2 > lowestBottom) lowestBottom = br.y + br.h / 2;
     }
+    const critDist = g.mode === 'fall' ? 170 : 110;
     const critical = (g.mode === 'deep' || g.mode === 'trial' || g.mode === 'fall' || g.mode === 'frenzy')
-      && limitY - lowestBottom < 110;
-    const strat = critical ? 'clear' : this.strategy;
-    const launchN = critical ? Math.round(this.launchSamples * 1.35) : this.launchSamples;
-    const bounceN = critical ? Math.round(this.bounceSamples * 1.35) : this.bounceSamples;
+      && limitY - lowestBottom < critDist;
+    this._critical = critical;
+    const strat = critical || g.mode === 'fall' ? 'clear' : this.strategy;
+    const isFall = g.mode === 'fall';
+    // AEGIS 防线：边列硬砖柱需要深算级采样密度才能覆盖，常规 37/33 会漏掉边列弹道
+    let launchN = isFall ? (critical ? 181 : 121)
+      : (critical ? Math.round(this.launchSamples * 1.35) : this.launchSamples);
+    let bounceN = isFall ? (critical ? 97 : 65)
+      : (critical ? Math.round(this.bounceSamples * 1.35) : this.bounceSamples);
+    const planDepth = isFall ? Math.max(3, this.depth) : this.depth;
+    // AEGIS 边列清剿：贴墙残砖容易被固定反弹角循环跳过，检测到后禁用局部微调并全角度搜索
+    const edgeBricks = isFall ? g.bricks.filter(b => b.alive && !b.steel && !b.isBoss
+      && (b.x < PHYSICS.WALL_LEFT + 66 || b.x > PHYSICS.WALL_RIGHT - 66)) : [];
+    const edgeSweep = isFall && edgeBricks.length > 0
+      && (edgeBricks.length <= 4 || Math.min(...edgeBricks.map(b => b.y)) < lowestBottom + 160);
+    if (edgeSweep) { launchN = Math.max(launchN, 181); bounceN = Math.max(bounceN, 97); }
 
     /* ── 弹珠吸附在挡板上：规划发射位（及发射后弹道） ── */
     if (stuck.length && !flying.length) {
@@ -626,7 +644,7 @@ export class AssistManager {
         const t0 = performance.now();
         const state = readState(g);
         const lp = planLaunch(state, stuck.map(b => ({ type: b.type, r: b.r })), g.launchAngle,
-          { strategy: strat, depth: this.depth, record: this.showTrail, launchSamples: launchN, omni: this.omni });
+          { strategy: strat, depth: planDepth, record: this.showTrail, launchSamples: launchN, omni: this.omni, edgeSweep });
         this._planMs = performance.now() - t0;
         g.recordDeepCompute?.(lp.compute ? lp.compute.iterations : 0);
         this._lastCompute = lp.compute || null;
@@ -638,7 +656,7 @@ export class AssistManager {
       this.plan = this.launchPlan;
       // 发射前先顺手接住快要落下的道具（接完挡板会自动回到发射位）
       let pick = null;
-      if (want && g.powerups.length) pick = this._pickPowerup(g, readState(g), null, null, 1.5);
+      if (!critical && want && g.powerups.length) pick = this._pickPowerup(g, readState(g), null, null, 1.5);
       this.puTarget = pick;
       this.targetX = want ? (pick ? pick.x : this.launchPlan.paddleX) : null;
       if (pick) { this._tLandRemain = pick.t; this._tLandAt = this._clock; }
@@ -664,17 +682,28 @@ export class AssistManager {
       const baseSig = `F|${g.mode}|${g.levelIndex}|${g.wave}|${g.fall ? g.fall.spawned : (g.frenzy ? g.frenzy.spawned : 0)}|${strat}|${critical}|${this.depth}`;
 
       if (!landers.length) {
-        // 这一杆内会清场或超时：不需要挡板接球，只显示飞行轨迹
+        // AEGIS 防败：即使所有弹道预判失守（res.failed 提前中断），也绝不放弃挡板，
+        // 按无砖墙面轨迹继续接球，保住每一次翻盘机会。
+        const wallState = { ...state, bricks: [] };
+        let catchX = null, catchT = null;
+        for (const f of infos) {
+          const f2 = simShot(wallState, ballStart(f.ball), { record: false, maxTime: 20, step: PHYSICS.SUBSTEP });
+          if (f2.end === 'landing' && (catchT == null || f2.landing.t < catchT)) {
+            catchX = f2.landing.x; catchT = f2.landing.t;
+          }
+        }
+        // 这一杆内会清场或超时：不需要规划反弹，只显示飞行轨迹
         if (!this.plan || this.plan.kind !== 'flight' || !this.plan.flightOnly || this._sig !== baseSig || this._clock - this._planAt > 0.25) {
           const others = [];
           for (const f of infos) {
             const rr = simShot(state, ballStart(f.ball), { record: true, maxTime: 20 });
             others.push({ id: f.ball.id, path: rr.path, end: rr.end, landing: rr.landing, marks: rr.marks });
           }
-          this.plan = { kind: 'flight', flightOnly: true, flight: { path: others[0]?.path || [], end: others[0]?.end || 'timeout', landing: null }, others, paddleX: null, summary: null, primaryId: flying[0].id, value: 0 };
+          this.plan = { kind: 'flight', flightOnly: true, flight: { path: others[0]?.path || [], end: others[0]?.end || 'timeout', landing: null }, others, paddleX: catchX, summary: null, primaryId: flying[0].id, value: 0 };
           this._sig = baseSig; this._planAt = this._clock;
         }
-        this.targetX = null; this.puTarget = null;
+        this.targetX = want ? catchX : null; this.puTarget = null;
+        this._tLandRemain = catchT; this._tLandAt = this._clock;
         this._autoLaserStep(g, dt, false);
         return;
       }
@@ -700,13 +729,13 @@ export class AssistManager {
 
       if (need) {
         const t0 = performance.now();
-        const opts = { strategy: strat, depth: this.depth, record: true, bounceSamples: bounceN, omni: this.omni };
+        const opts = { strategy: strat, depth: planDepth, record: true, bounceSamples: bounceN, omni: this.omni, edgeSweep };
         let local = false;
         if (this._zeroKillStreak >= 2 && (g.mode === 'deep' || g.mode === 'trial')) {
           opts.depth = Math.max(3, opts.depth);
           opts.avoidOffset = this._lastOffset;
         }
-        if (near && sameTarget && cur.paddleX != null && !(this._zeroKillStreak >= 1 && opts.avoidOffset != null)) {
+        if (near && sameTarget && cur.paddleX != null && !edgeSweep && !(this._zeroKillStreak >= 1 && opts.avoidOffset != null)) {
           opts.depth = 1; // 近身修正只微调这一次接球反弹，避免重算前瞻拖慢帧率
           opts.local = this.omni ? { center: cur.offset, range: 0.14, n: 13 } : { center: cur.offset, range: 0.22, n: 7 };
           local = true;
@@ -767,7 +796,7 @@ export class AssistManager {
       // 自动捡道具：只在「捡完还来得及回球落点」时离开接球位
       let pick = null;
       const cp = this.plan;
-      if (want && g.powerups.length && cp && cp.kind === 'flight' && !cp.flightOnly && cp.paddleX != null) {
+      if (!critical && want && g.powerups.length && cp && cp.kind === 'flight' && !cp.flightOnly && cp.paddleX != null) {
         pick = this._pickPowerup(g, state, primary.res.landing.t, cp.paddleX, 3.0);
       }
       this.puTarget = pick;
@@ -775,6 +804,14 @@ export class AssistManager {
       const ballX = (cp && cp.kind === 'flight' && !cp.flightOnly)
         ? (cp.multiPaddleX != null ? cp.multiPaddleX : (cp.paddleX ?? null)) : null;
       this.targetX = want ? (pick ? pick.x : ballX) : null;
+      // AEGIS 防败保险：最早落地球拥有绝对优先权——任何道具拾取 / 多球协同都不得挤掉它
+      const catchHalf = state.paddleW / 2 + PHYSICS.BALL_RADIUS - 3;
+      if (want && this.targetX != null && Math.abs(primary.res.landing.x - this.targetX) > catchHalf) {
+        this.targetX = primary.res.landing.x;
+        this.puTarget = null;
+        this._tLandRemain = primary.res.landing.t;
+        this._tLandAt = this._clock;
+      }
       this._autoLaserStep(g, dt, true);
       if (g.mode === 'trial' || g.mode === 'deep' || g.mode === 'custom') this._checkTrialSlowmo(g, infos, state, cp);
     }
