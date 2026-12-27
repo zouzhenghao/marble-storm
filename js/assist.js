@@ -821,10 +821,8 @@ export class AssistManager {
   _checkTrialSlowmo(g, infos, state, cp) {
     if (!g.triggerTrialSlowmo || this.targetX == null || g.trialSlow) return;
     if (g.mode === 'deep') { this._checkDeepSlowmo(g, infos, cp); return; }
-    if (g.mode === 'custom') {
-      const cfg = g.custom && g.custom.cfg;
-      if (!cfg || cfg.slowmo === 'off' || cfg.commentary !== 'on') return;
-    }
+    const customCfg = g.mode === 'custom' ? (g.custom && g.custom.cfg) : null;
+    if (g.mode === 'custom' && (!customCfg || customCfg.slowmo === 'off')) return;
     const p = g.paddle;
     const landings = infos.filter(f => f.res.landing && f.res.landing.t > 0.05 && f.res.landing.t < 1.0)
       .sort((a, b) => a.res.landing.t - b.res.landing.t);
@@ -838,11 +836,15 @@ export class AssistManager {
       ? Math.max(...soon.map(f => f.res.landing.x)) - Math.min(...soon.map(f => f.res.landing.x)) : 0;
     const multiWay = soon.length >= 2 && spread > p.w * 1.6 && (cp?.multiCaught || 0) >= 2;
     const unreachable = need > humanReach + 22;
-    if (!unreachable && !multiWay) return;
+    // 自定义「超慢放」：在高速接球瞬间也主动放慢，展示 AI 如何完成人类看不清的操作
+    const customUltra = customCfg && customCfg.slowmo === 'ultra' && tRemain < 0.55;
+    if (!unreachable && !multiWay && !customUltra) return;
 
     const aiX = this.targetX;
     const kills = cp?.summary?.now?.kills || 0;
-    const reason = multiWay ? `多球协同 · 同时接 ${cp.multiCaught} 球` : '极限横移 · 人类来不及';
+    const reason = multiWay ? `多球协同 · 同时接 ${cp.multiCaught} 球`
+      : customUltra ? `超慢拆解 · ${Math.round(g.ballSpeed)}px/s 高速接球`
+      : '极限横移 · 人类来不及';
     const steps = [
       `① 逐帧推演：${tRemain.toFixed(2)}s 后落点 x=${Math.round(near.res.landing.x)}，球速 ${Math.round(g.ballSpeed)}px/s`,
       `② 人类极限：反应 ${TRIAL.HUMAN_REACT}s + ${TRIAL.HUMAN_SPEED}px/s → 仅能移动 ±${Math.round(humanReach)}px，缺口 ${Math.max(0, Math.round(need - humanReach))}px`,

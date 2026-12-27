@@ -169,7 +169,11 @@ export class UI {
       }
       case 'customPreset': {
         const preset = CUSTOM_PRESETS.find(p => p.id === val);
-        if (preset) { this.save.saveCustomConfig(preset.cfg); this.show('customLab'); }
+        if (preset) {
+          this.save.saveCustomConfig(preset.cfg);
+          if (preset.cfg.trail) this.setDisplay('trail', preset.cfg.trail === 'on');
+          this.show('customLab');
+        }
         break;
       }
       case 'customSet': {
@@ -444,7 +448,7 @@ export class UI {
         <div class="tut-card"><b>⑨ 🔥 弹幕狂潮</b><p>下坠 + 无尽的<b>多球爽局</b>：砖块持续下压且随时间<b>缓慢加速</b>（有上限），每存活 32 秒过一波，难度档最高封顶。每隔一段时间<b>自动分裂</b>、道具掉落率大幅提高；场上球数够多即触发<b>狂热时刻（得分 ×2）</b>。砖块触及失控线即失败，成绩写入独立「狂潮榜」。</p></div>
         <div class="tut-card"><b>⑩ 🤖 奇点试炼 · AI 专属</b><p>球速 980+px/s、挡板缩至 58%、开局 8 球齐射、砖块持续下坠——<b>人类反应极限（220ms）根本来不及</b>。进入即由<b>战术核心强制锁定接管</b>，手操与关闭 AI 均被禁用。每当出现人类躲不掉的瞬间，会自动开启<b>⏱ 奇点慢放</b>并标出「人类可达范围 vs AI 实际落位」，让你看清 AI 如何完成人类做不到的事。守住全部 5 波即获「🧠 奇点突破」认证，成绩写入独立「奇点榜」。</p></div>
         <div class="tut-card"><b>⑪ 🧮 极限深算 · AI 的计算极限</b><p>道具概率仅 <b>2%</b>（且无分裂 / 加宽 / 缓降 / 慢动作）、单球无火力兜底、球速 <b>1280→1520px/s</b>、挡板 55%；固定钢墙<b>只留一处 2 格缺口</b>，且每波换列。AI 被逼启用 <b>OMNI 引擎：3 杆前瞻 + 181 发射位 + 97 反弹角 + 1/240s 子步精算</b>反复计算，慢放至 <b>0.078× 位移</b>（约 3 秒实时）并用六步解说展示「枚举候选 → 淘汰撞钢墙弹道 → 收敛唯一突破角」的全过程。守住 3 波即获「🧮 极限深算」认证。</p></div>
-        <div class="tut-card"><b>⑫ ⚙ 自定义：显示轨迹 / 隐藏轨迹</b><p>自定义的核心就是<b>显示选项</b>：局内右上角点「◈ 显示」或按 <b>T</b>，即可在任意模式（含奇点试炼、极限深算的 AI 锁定接管）随时切换 <b>弹道轨迹显示 / 隐藏</b>、幽灵挡板、推演摘要、人类可达红线、慢放解说与算力角标，设置自动保存。自定义模式里还可进一步调节道具密度、球速、下坠、球数、AI 策略与前瞻、慢放倍率，并一键交给 AI 演示。</p></div>
+        <div class="tut-card"><b>⑫ ⚙ 自定义：显示轨迹 / 隐藏轨迹</b><p>自定义的核心就是<b>显示选项</b>：局内右上角点「◈ 显示」或按 <b>T</b>，即可在任意模式（含奇点试炼、极限深算的 AI 锁定接管）随时切换 <b>弹道轨迹显示 / 隐藏</b>、幽灵挡板、推演摘要、人类可达红线、慢放解说与算力角标，设置自动保存。自定义模式另有 9 项真实生效的玩法参数：轨迹显隐、道具密度、球速、砖块下坠、开局球数 / 上限、AI 策略与前瞻、慢放倍率与推演解说；点「交给 AI 演示」即可按当前配置实时表演并触发慢放拆解。</p></div>
       </div>
       <button class="btn btn-primary" data-act="menu">明白了，开始冒险 ▶</button>
     </div>`;
@@ -794,24 +798,42 @@ export class UI {
     const disp = this.save.data.display;
     const labels = {
       trail: '弹道轨迹', power: '道具密度', speed: '弹珠球速', fall: '砖块下坠',
-      balls: '球数上限', aiStrategy: 'AI 策略', aiDepth: 'AI 前瞻', slowmo: '慢放倍率', commentary: '推演解说',
+      balls: '开局球数 / 上限', aiStrategy: 'AI 策略', aiDepth: 'AI 前瞻', slowmo: '慢放倍率', commentary: '推演解说',
     };
+    const hints = {
+      trail: '开局即按此显示或隐藏 AI 弹道；局内按 T 或「◈ 显示」随时切换',
+      power: '控制砖块掉落道具的概率：无 / 2% / 7% / 30%',
+      speed: '开局与每波的实际弹珠速率（像素/秒），会被慢放倍率实时缩放',
+      fall: '砖块持续下压速度（像素/秒）；选「不下坠」则清空砖块即过波',
+      balls: '开局立即发射对应球数，道具分裂与自动补齐共用此上限（最高 15）',
+      aiStrategy: '战术核心的击砖评估权重：均衡 / 清砖 / 刷分 / 连击',
+      aiDepth: '接球后向前推演的杆数：1 / 2 / 3 杆前瞻',
+      slowmo: 'AI 极限接球时自动触发的慢放：关 / 0.5× / 0.078× 超慢放',
+      commentary: '慢放时显示人类可达红线、AI 就位标线与逐条推演解说',
+    };
+    const curLabel = (key) => {
+      const opts = CUSTOM_OPTIONS[key] || [];
+      const hit = opts.find(([v]) => String(v) === String(cfg[key]));
+      return hit ? hit[1] : String(cfg[key]);
+    };
+    const summary = Object.keys(CUSTOM_OPTIONS).map(k => `${labels[k].replace(' / 上限', '')}：${curLabel(k)}`).join(' · ');
     const rows = Object.entries(CUSTOM_OPTIONS).map(([key, opts]) => `
-      <div class="lab-row"><span class="lab-lb">${labels[key]}</span><div class="lab-chips">
+      <div class="lab-row"><div class="lab-lb"><b>${labels[key]}</b><span class="lab-hint">${hints[key]}</span></div><div class="lab-chips">
         ${opts.map(([v, label]) => `<button class="lab-chip ${String(cfg[key]) === String(v) ? 'on' : ''}" data-act="customSet" data-val="${key}=${v}">${label}</button>`).join('')}
       </div></div>`).join('');
     const dispChips = Object.keys(DISPLAY_DEFAULT).map(k =>
       `<button class="lab-chip ${disp[k] ? 'on' : ''}" data-act="displaySet" data-val="${k}">${disp[k] ? '✓ ' : ''}${DISPLAY_LABELS[k]}</button>`).join('');
     const presets = CUSTOM_PRESETS.map(p => `<button class="lab-chip" data-act="customPreset" data-val="${p.id}" title="${p.desc}">${p.name}</button>`).join('');
     return `<div class="screen">
-      ${this._header('⚙ 自定义模式', '轨迹显示 / 隐藏等显示自定义全模式通用 · 另可自由调玩法参数')}
+      ${this._header('⚙ 自定义模式', '9 项玩法 + 6 项显示全可自定义，改动即时生效并自动保存')}
       <div class="lab-scroll">
+        <div class="lab-section"><b>当前生效配置</b><div class="lab-summary">${summary}</div></div>
         <div class="lab-section"><b>显示自定义（所有模式通用，局内按 ◈ 显示 / T 随时切换）</b><div class="lab-chips">${dispChips}</div></div>
         <div class="lab-section"><b>快速预设</b><div class="lab-chips">${presets}</div></div>
         ${rows}
       </div>
       <div class="btn-col">
-        <button class="btn btn-primary" data-act="customStart">▶ 开始自定义</button>
+        <button class="btn btn-primary" data-act="customStart">▶ 按当前配置开始</button>
         <button class="btn btn-deep" data-act="customDemo">🤖 交给 AI 演示（含慢放解说）</button>
         <button class="btn btn-back" data-act="menu">← 返回主菜单</button>
       </div>
@@ -819,7 +841,7 @@ export class UI {
   }
 
   _customWave(d) {
-    return `<div class="screen modal-screen">${this._header('⚙ 自定义 · 清场', `第 ${d.wave} 波清空 · +${d.bonus} 分 · +${d.stars}★`)}
+    return `<div class="screen modal-screen">${this._header('⚙ 自定义 · 清场', `第 ${d.wave} 波清空 · +${d.bonus} 分 · 不产出星星`)}
       <div class="btn-col">
         <button class="btn btn-primary" data-act="customNext">下一波 ▶</button>
         <button class="btn btn-sm" data-act="menu">⌂ 主菜单</button>

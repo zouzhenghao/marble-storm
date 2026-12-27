@@ -469,14 +469,14 @@ export const CUSTOM_DEFAULT = {
 };
 
 export const CUSTOM_PRESETS = [
-  { id: 'classic', name: '🎯 经典手感', desc: '无下坠 · 标准球速 · 常规道具 · 轨迹开',
+  { id: 'classic', name: '🎯 经典手感', desc: '无下坠 · 430px/s · 3 球 · 常规道具 · 轨迹开',
     cfg: { trail: 'on', power: 'normal', speed: 'normal', fall: 'off', balls: 3, aiStrategy: 'smart', aiDepth: 1, slowmo: 'off', commentary: 'off' } },
-  { id: 'frenzy', name: '🔥 多球爽局', desc: '14 球 · 海量道具 · 极速 · 轨迹开',
+  { id: 'frenzy', name: '🔥 多球爽局', desc: '15 球齐射 · 海量道具 · 620px/s · 缓降 8',
     cfg: { trail: 'on', power: 'high', speed: 'fast', fall: 'slow', balls: 15, aiStrategy: 'smart', aiDepth: 1, slowmo: 'normal', commentary: 'on' } },
-  { id: 'singularity', name: '🤖 奇点复刻', desc: '980px/s · 62% 挡板 · 极慢放 + 解说',
+  { id: 'singularity', name: '🤖 奇点复刻', desc: '8 球 · 1280px/s · 急降 30 · 超慢放 + 解说',
     cfg: { trail: 'on', power: 'low', speed: 'extreme', fall: 'fast', balls: 8, aiStrategy: 'clear', aiDepth: 2, slowmo: 'ultra', commentary: 'on' } },
-  { id: 'deep', name: '🧮 极限深算', desc: '几乎无道具 · 3 杆前瞻 · 超慢放拆解',
-    cfg: { trail: 'on', power: 'none', speed: 'extreme', fall: 'fast', balls: 3, aiStrategy: 'clear', aiDepth: 3, slowmo: 'ultra', commentary: 'on' } },
+  { id: 'deep', name: '🧮 极限深算', desc: '单球 · 无道具 · 1280px/s · 3 杆前瞻 · 超慢拆解',
+    cfg: { trail: 'on', power: 'none', speed: 'extreme', fall: 'slow', balls: 1, aiStrategy: 'clear', aiDepth: 3, slowmo: 'ultra', commentary: 'on' } },
 ];
 
 export const CUSTOM_OPTIONS = {
